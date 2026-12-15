@@ -1,0 +1,797 @@
+import type {
+  AcademicCompletion,
+  AcademicWarning,
+  Course,
+  CurrentWeek,
+  Exam,
+  ExamStatus,
+  GPAStats,
+  Grade,
+  StudentInfo,
+  TermCalendar,
+  TrainingPlan,
+} from "@orahako/academic-sdk"
+import { formatSemesterDisplay } from "./config"
+
+export interface JnmcScheduleRow {
+  kcmc?: string
+  jxbmc?: string
+  pkrs?: string | number
+  teaxms?: string
+  zc?: string
+  xq?: string | number
+  jcdm?: string
+  jxcdmc?: string
+  pkrq?: string
+  kxh?: string
+  jxhjmc?: string
+  sknrjj?: string
+  bzsm?: string
+  kcbh?: string
+}
+
+export interface JnmcGradeRow {
+  xnxqmc?: string
+  xsbh?: string
+  xsxm?: string
+  kcbh?: string
+  kcmc?: string
+  zcj?: string
+  cjjd?: string | number
+  zxs?: string | number
+  xf?: string | number
+  kcdlmc?: string
+  kcflmc?: string
+  xdfsmc?: string
+  ksxzdm?: string
+  ksxzmc?: string
+  cjfsmc?: string
+  rwdm?: string
+  isactive?: string | number
+  ismax?: string | number
+  cjbzmc?: string
+  tips?: string
+  bz?: string
+  cjdm?: string
+}
+
+export interface JnmcExamRow {
+  ksrcdm?: string
+  xsbh?: string
+  xsxm?: string
+  kcmc?: string
+  xs?: string | number
+  sjbh?: string
+  ksxs?: string
+  ksrq?: string
+  kssj?: string
+  zc?: string | number
+  xq?: string | number
+  jcdm2?: string
+  xqmc?: string
+  kscdmc?: string
+  sfhk?: string
+  zwh?: string | number
+  ksaplxmc?: string
+  kslbmc?: string
+  bz?: string
+}
+
+export function parseWeekList(raw?: string): number[] {
+  if (!raw) return []
+  const cleaned = raw.replace(/周/g, "").trim()
+  if (!cleaned) return []
+  const result = new Set<number>()
+
+  for (const part of cleaned.split(/[,，]/)) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const oddOnly = trimmed.includes("单")
+    const evenOnly = trimmed.includes("双")
+    const pure = trimmed.replace(/\([^)]*\)|[单双]/g, "").trim()
+
+    const rangeMatch = /^(\d+)\s*[-~～]\s*(\d+)$/.exec(pure)
+    if (rangeMatch) {
+      const start = Number.parseInt(rangeMatch[1], 10)
+      const end = Number.parseInt(rangeMatch[2], 10)
+      for (let w = start; w <= end; w++) {
+        if (oddOnly && w % 2 === 0) continue
+        if (evenOnly && w % 2 !== 0) continue
+        result.add(w)
+      }
+      continue
+    }
+
+    const single = Number.parseInt(pure, 10)
+    if (!Number.isNaN(single) && single > 0) {
+      result.add(single)
+    }
+  }
+
+  return Array.from(result).sort((a, b) => a - b)
+}
+
+export function parseSectionRange(jcdm?: string): { startSection: number; endSection: number } {
+  if (!jcdm) return { startSection: 1, endSection: 1 }
+  const compact = jcdm.trim()
+  if (/^\d{2}(?:\d{2})+$/.test(compact)) {
+    const chunks: number[] = []
+    for (let i = 0; i < compact.length; i += 2) {
+      const n = Number.parseInt(compact.slice(i, i + 2), 10)
+      if (!Number.isNaN(n) && n > 0) chunks.push(n)
+    }
+    if (chunks.length > 0) {
+      return { startSection: Math.min(...chunks), endSection: Math.max(...chunks) }
+    }
+  }
+
+  const nums = compact
+    .split(/[,，\-~～\s]+/)
+    .map((s) => Number.parseInt(s.trim(), 10))
+    .filter((n) => !Number.isNaN(n) && n > 0)
+
+  if (nums.length > 0) {
+    return {
+      startSection: Math.min(...nums),
+      endSection: Math.max(...nums),
+    }
+  }
+
+  return { startSection: 1, endSection: 1 }
+}
+
+export function mapScheduleRows(rows: readonly JnmcScheduleRow[], filterWeek?: number): Course[] {
+  const courses: Course[] = []
+
+  for (const row of rows) {
+    const weekDay = Number.parseInt(String(row.xq ?? "0"), 10)
+    if (Number.isNaN(weekDay) || weekDay < 1 || weekDay > 7) continue
+
+    const weekList = parseWeekList(row.zc)
+    if (filterWeek !== undefined && weekList.length > 0 && !weekList.includes(filterWeek)) {
+      continue
+    }
+
+    const { startSection, endSection } = parseSectionRange(row.jcdm)
+    const noteParts = [row.sknrjj?.trim(), row.bzsm?.trim()].filter(Boolean)
+
+    courses.push({
+      name: row.kcmc?.trim() || "未命名课程",
+      ...(row.kcbh ? { code: row.kcbh.trim() } : {}),
+      ...(row.teaxms ? { teacher: row.teaxms.trim() } : {}),
+      ...(row.jxcdmc ? { classroom: row.jxcdmc.trim() } : {}),
+      weekDay,
+      startSection,
+      endSection,
+      ...(row.zc ? { weeks: row.zc.trim() } : {}),
+      ...(weekList.length > 0 ? { weekList } : {}),
+      ...(row.jxbmc ? { classId: row.jxbmc.trim() } : {}),
+      ...(row.jxhjmc ? { classType: row.jxhjmc.trim() } : {}),
+      ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    })
+  }
+
+  return courses
+}
+
+function isPassingGrade(scoreText?: string): boolean {
+  if (!scoreText) return true
+  const trimmed = scoreText.trim()
+  const numeric = Number.parseFloat(trimmed)
+  if (!Number.isNaN(numeric)) {
+    return numeric >= 60
+  }
+  return !["不及格", "不通过", "不合格", "缺考", "作弊", "F"].some((flag) => trimmed.includes(flag))
+}
+
+export function mapGradeRows(rows: readonly JnmcGradeRow[]): Grade[] {
+  return rows.map((row) => {
+    const score = row.zcj !== undefined && row.zcj !== null ? String(row.zcj).trim() : undefined
+    const numericScore = score !== undefined ? Number.parseFloat(score) : Number.NaN
+    const gradePoint = row.cjjd !== undefined && row.cjjd !== null ? String(row.cjjd).trim() : undefined
+    const numericGradePoint = gradePoint !== undefined ? Number.parseFloat(gradePoint) : Number.NaN
+    const credit = row.xf !== undefined && row.xf !== null ? String(row.xf).trim() : undefined
+    const numericCredit = credit !== undefined ? Number.parseFloat(credit) : Number.NaN
+    const studyMode = row.xdfsmc?.trim()
+
+    return {
+      courseName: row.kcmc?.trim() || "未命名课程",
+      ...(row.kcbh ? { courseCode: row.kcbh.trim() } : {}),
+      ...(score !== undefined ? { score } : {}),
+      ...(!Number.isNaN(numericScore) ? { numericScore } : {}),
+      ...(gradePoint !== undefined ? { gradePoint } : {}),
+      ...(!Number.isNaN(numericGradePoint) ? { numericGradePoint } : {}),
+      ...(credit !== undefined ? { credit } : {}),
+      ...(!Number.isNaN(numericCredit) ? { numericCredit } : {}),
+      ...(row.zxs !== undefined ? { hours: String(row.zxs).trim() } : {}),
+      ...(row.xnxqmc ? { semester: row.xnxqmc.trim() } : {}),
+      ...(row.kcdlmc ? { courseType: row.kcdlmc.trim() } : {}),
+      ...(row.kcflmc ? { courseCategory: row.kcflmc.trim() } : {}),
+      ...(row.ksxzmc ? { examType: row.ksxzmc.trim() } : {}),
+      ...(studyMode ? { studyMode } : {}),
+      isMajor: studyMode ? studyMode.includes("必修") : false,
+      isPass: isPassingGrade(score),
+      isValid: row.isactive === undefined ? true : String(row.isactive) === "1",
+      isDegreeCourse: false,
+      metadata: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+function normalizeTimePart(t: string): string {
+  const parts = t.trim().split(":")
+  if (parts.length === 2) return `${parts[0].padStart(2, "0")}:${parts[1].padStart(2, "0")}:00`
+  if (parts.length >= 3) {
+    return `${parts[0].padStart(2, "0")}:${parts[1].padStart(2, "0")}:${parts[2].padStart(2, "0")}`
+  }
+  return "00:00:00"
+}
+
+export function mapExamRows(rows: readonly JnmcExamRow[], now: Date = new Date()): Exam[] {
+  return rows.map((row) => {
+    const dateStr = row.ksrq?.trim()
+    const timeStr = row.kssj?.trim()
+    let startAt: string | undefined
+    let endAt: string | undefined
+    let startTimestamp: number | undefined
+    let endTimestamp: number | undefined
+    let status: ExamStatus = "unknown"
+
+    if (dateStr && timeStr) {
+      const range = timeStr.split(/--|-|~/).map((s) => s.trim()).filter(Boolean)
+      if (range.length >= 1) {
+        startAt = `${dateStr}T${normalizeTimePart(range[0])}`
+        const ts = Date.parse(`${startAt}+08:00`)
+        if (!Number.isNaN(ts)) startTimestamp = ts
+      }
+      if (range.length >= 2) {
+        endAt = `${dateStr}T${normalizeTimePart(range[1])}`
+        const ts = Date.parse(`${endAt}+08:00`)
+        if (!Number.isNaN(ts)) endTimestamp = ts
+      }
+      if (endTimestamp !== undefined) {
+        status = now.getTime() > endTimestamp ? "completed" : "upcoming"
+      } else if (startTimestamp !== undefined) {
+        status = now.getTime() > startTimestamp ? "completed" : "upcoming"
+      }
+    }
+
+    const locationParts = [row.xqmc?.trim(), row.kscdmc?.trim()].filter(Boolean)
+    const timeText = [dateStr, timeStr].filter(Boolean).join(" ")
+
+    return {
+      name: row.kcmc?.trim() || "未命名考试",
+      ...(row.ksaplxmc || row.kslbmc
+        ? { examName: [row.ksaplxmc?.trim(), row.kslbmc?.trim()].filter(Boolean).join(" · ") }
+        : {}),
+      ...(startAt ? { startAt } : {}),
+      ...(endAt ? { endAt } : {}),
+      ...(startTimestamp !== undefined ? { startTimestamp } : {}),
+      ...(endTimestamp !== undefined ? { endTimestamp } : {}),
+      status,
+      ...(timeText ? { timeText } : {}),
+      ...(locationParts.length > 0 ? { examLocation: locationParts.join(" ") } : {}),
+      ...(row.zwh !== undefined && row.zwh !== null && String(row.zwh).trim() !== ""
+        ? { seatNumber: String(row.zwh).trim() }
+        : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function extractTableValueByLabel(html: string, labels: readonly string[]): string | undefined {
+  for (const label of labels) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const re = new RegExp(`<t[hd][^>]*>\\s*${escaped}\\s*[：:]?\\s*</t[hd]>\\s*<td[^>]*>([\\s\\S]*?)</td>`, "i")
+    const match = re.exec(html)
+    if (match?.[1]) {
+      const valueMatch = /value\s*=\s*["']([^"']*)["']/i.exec(match[1])
+      if (valueMatch?.[1]?.trim()) return valueMatch[1].trim()
+      const selectedMatch = /<option[^>]*selected[^>]*>([\s\S]*?)<\/option>/i.exec(match[1])
+      if (selectedMatch?.[1]?.trim()) return stripHtmlTags(selectedMatch[1])
+      const text = stripHtmlTags(match[1])
+      if (text) return text
+    }
+  }
+  return undefined
+}
+
+function extractInputValueByName(html: string, name: string): string | undefined {
+  const re = new RegExp(`<input[^>]*name\\s*=\\s*["']${name}["'][^>]*>`, "i")
+  const tag = re.exec(html)?.[0]
+  if (!tag) return undefined
+  const val = /value\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1]?.trim()
+  return val || undefined
+}
+
+export function parseStudentInfoHtml(html: string, fallbackStudentId = ""): StudentInfo {
+  const studentId =
+    extractTableValueByLabel(html, ["学号"]) ||
+    extractInputValueByName(html, "xsbh") ||
+    fallbackStudentId
+  const name =
+    extractTableValueByLabel(html, ["姓名"]) ||
+    extractInputValueByName(html, "xsxm") ||
+    studentId
+
+  return {
+    name,
+    studentId,
+    ...(extractTableValueByLabel(html, ["性别"]) ? { gender: extractTableValueByLabel(html, ["性别"]) } : {}),
+    ...(extractTableValueByLabel(html, ["民族"]) ? { nation: extractTableValueByLabel(html, ["民族"]) } : {}),
+    ...(extractTableValueByLabel(html, ["院系名称", "院系", "学院"])
+      ? { department: extractTableValueByLabel(html, ["院系名称", "院系", "学院"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["专业名称", "专业"])
+      ? { major: extractTableValueByLabel(html, ["专业名称", "专业"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["班级名称", "班级"])
+      ? { className: extractTableValueByLabel(html, ["班级名称", "班级"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["所在年级", "年级"])
+      ? { gradeLevel: extractTableValueByLabel(html, ["所在年级", "年级"]) }
+      : {}),
+    ...(extractInputValueByName(html, "rxrq") || extractTableValueByLabel(html, ["入学日期", "入学年份"])
+      ? {
+          enrollmentDate:
+            extractInputValueByName(html, "rxrq") || extractTableValueByLabel(html, ["入学日期", "入学年份"]),
+        }
+      : {}),
+    ...(extractTableValueByLabel(html, ["毕业日期", "预计毕业日期"])
+      ? { expectedGraduation: extractTableValueByLabel(html, ["毕业日期", "预计毕业日期"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["培养层次"])
+      ? { educationLevel: extractTableValueByLabel(html, ["培养层次"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["所在校区", "校区"])
+      ? { campus: extractTableValueByLabel(html, ["所在校区", "校区"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["学籍状态", "学生状态"])
+      ? { studentStatus: extractTableValueByLabel(html, ["学籍状态", "学生状态"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["学制"])
+      ? { studyDuration: extractTableValueByLabel(html, ["学制"]) }
+      : {}),
+    ...(extractTableValueByLabel(html, ["外语语种"])
+      ? { foreignLanguage: extractTableValueByLabel(html, ["外语语种"]) }
+      : {}),
+  }
+}
+
+export interface SchedulePageMeta {
+  readonly semesterCode?: string
+  readonly currentWeek?: number
+  readonly totalWeeks: number
+}
+
+function extractSelectBlock(html: string, idOrName: string): string | null {
+  const re = new RegExp(
+    `<select[^>]*(?:id|name)\\s*=\\s*["']${idOrName}["'][^>]*>([\\s\\S]*?)</select>`,
+    "i"
+  )
+  return re.exec(html)?.[1] ?? null
+}
+
+function extractSelectedOptionValue(selectInnerHtml: string): string | undefined {
+  const optionRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi
+  let match: RegExpExecArray | null
+  while ((match = optionRe.exec(selectInnerHtml)) !== null) {
+    const attrs = match[1] ?? ""
+    if (/\bselected\b/i.test(attrs)) {
+      const valMatch = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(attrs)
+      const val = valMatch?.[1]?.trim()
+      if (val) return val
+    }
+  }
+  return undefined
+}
+
+export function parseSchedulePageMeta(html: string): SchedulePageMeta {
+  const semesterBlock = extractSelectBlock(html, "xnxqdm")
+  const weekBlock = extractSelectBlock(html, "zc")
+
+  const semesterCode = semesterBlock ? extractSelectedOptionValue(semesterBlock) : undefined
+  const selectedWeekRaw = weekBlock ? extractSelectedOptionValue(weekBlock) : undefined
+  const currentWeekParsed = selectedWeekRaw ? Number.parseInt(selectedWeekRaw, 10) : Number.NaN
+
+  let totalWeeks = 20
+  if (weekBlock) {
+    const optionRe = /<option\b[^>]*\bvalue\s*=\s*["'](\d+)["'][^>]*>/gi
+    let maxWeek = 0
+    let match: RegExpExecArray | null
+    while ((match = optionRe.exec(weekBlock)) !== null) {
+      const w = Number.parseInt(match[1], 10)
+      if (!Number.isNaN(w) && w > maxWeek) maxWeek = w
+    }
+    if (maxWeek > 0) totalWeeks = maxWeek
+  }
+
+  return {
+    ...(semesterCode ? { semesterCode } : {}),
+    ...(!Number.isNaN(currentWeekParsed) && currentWeekParsed > 0
+      ? { currentWeek: currentWeekParsed }
+      : {}),
+    totalWeeks,
+  }
+}
+
+export interface WeekCalendarDates {
+  readonly weekStartDate?: string
+  readonly weekEndDate?: string
+  readonly weekDates: string[]
+}
+
+export function parseWeekCalendarDates(payload: unknown): WeekCalendarDates {
+  const rawDates = Array.isArray(payload) && Array.isArray(payload[1]) ? payload[1] : []
+  const items: Array<{ weekday: number; date: string }> = []
+
+  for (const entry of rawDates) {
+    if (!entry || typeof entry !== "object") continue
+    const rec = entry as Record<string, unknown>
+    const dateMatch = /^(\d{4}-\d{2}-\d{2})/.exec(String(rec.rq ?? ""))
+    if (!dateMatch) continue
+    const weekday = Number.parseInt(String(rec.xqmc ?? "0"), 10)
+    items.push({
+      weekday: Number.isNaN(weekday) ? 99 : weekday,
+      date: dateMatch[1],
+    })
+  }
+
+  items.sort((a, b) => a.weekday - b.weekday || a.date.localeCompare(b.date))
+  const weekDates = items.map((item) => item.date)
+  return {
+    ...(weekDates[0] ? { weekStartDate: weekDates[0] } : {}),
+    ...(weekDates[weekDates.length - 1] ? { weekEndDate: weekDates[weekDates.length - 1] } : {}),
+    weekDates,
+  }
+}
+
+function formatYmdUtc(date: Date): string {
+  const y = date.getUTCFullYear()
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0")
+  const d = String(date.getUTCDate()).padStart(2, "0")
+  return `${y}-${m}-${d}`
+}
+
+function parseYmdUtc(ymd: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim())
+  if (!match) return null
+  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+}
+
+function addDaysUtc(date: Date, days: number): Date {
+  const next = new Date(date.getTime())
+  next.setUTCDate(next.getUTCDate() + days)
+  return next
+}
+
+export function getShanghaiTodayYmd(now: Date = new Date()): string {
+  const shanghaiMs = now.getTime() + 8 * 60 * 60 * 1000
+  return formatYmdUtc(new Date(shanghaiMs))
+}
+
+export function buildCurrentWeekFromCalendar(
+  calendar: TermCalendar,
+  targetDateYmd?: string,
+  fallbackWeek = 1
+): CurrentWeek {
+  const dateStr = targetDateYmd || getShanghaiTodayYmd()
+  const target = parseYmdUtc(dateStr) ?? new Date()
+  const jsDay = target.getUTCDay()
+  const weekday = jsDay === 0 ? 7 : jsDay
+  const weekStart = addDaysUtc(target, -(weekday - 1))
+  const weekDates = Array.from({ length: 7 }, (_, i) => formatYmdUtc(addDaysUtc(weekStart, i)))
+
+  let week = fallbackWeek
+  if (calendar.startDate) {
+    const start = parseYmdUtc(calendar.startDate)
+    if (start) {
+      const diffDays = Math.floor((target.getTime() - start.getTime()) / (24 * 60 * 60 * 1000))
+      const computed = Math.floor(diffDays / 7) + 1
+      week = Math.max(1, Math.min(calendar.totalWeeks, computed))
+    }
+  }
+
+  return {
+    week,
+    weekday,
+    ...(calendar.semester ? { semester: calendar.semester } : {}),
+    date: dateStr,
+    weekStartDate: weekDates[0],
+    weekEndDate: weekDates[6],
+    weekDates,
+  }
+}
+
+function roundTo(val: number, digits: number): number {
+  const factor = 10 ** digits
+  return Math.round(val * factor) / factor
+}
+
+export function computeGpaStats(grades: readonly Grade[]): GPAStats {
+  const validGrades = grades.filter((g) => g.isValid)
+
+  let requiredCreditEarned = 0
+  let electiveCreditEarned = 0
+  let requiredCreditFailed = 0
+
+  let gpaCreditSum = 0
+  let gpaWeightedSum = 0
+
+  let scoreCreditSum = 0
+  let scoreWeightedSum = 0
+
+  let scoreCount = 0
+  let scoreSum = 0
+
+  for (const g of validGrades) {
+    const credit = typeof g.numericCredit === "number" && !Number.isNaN(g.numericCredit) ? g.numericCredit : 0
+    if (credit > 0) {
+      if (g.isPass) {
+        if (g.isMajor) requiredCreditEarned += credit
+        else electiveCreditEarned += credit
+      } else if (g.isMajor) {
+        requiredCreditFailed += credit
+      }
+    }
+
+    if (
+      credit > 0 &&
+      typeof g.numericGradePoint === "number" &&
+      !Number.isNaN(g.numericGradePoint)
+    ) {
+      gpaCreditSum += credit
+      gpaWeightedSum += credit * g.numericGradePoint
+    }
+
+    if (typeof g.numericScore === "number" && !Number.isNaN(g.numericScore)) {
+      scoreSum += g.numericScore
+      scoreCount += 1
+      if (credit > 0) {
+        scoreCreditSum += credit
+        scoreWeightedSum += credit * g.numericScore
+      }
+    }
+  }
+
+  const gpa = gpaCreditSum > 0 ? roundTo(gpaWeightedSum / gpaCreditSum, 2) : undefined
+  const weightedAvg = scoreCreditSum > 0 ? roundTo(scoreWeightedSum / scoreCreditSum, 2) : undefined
+  const arithmeticAvg = scoreCount > 0 ? roundTo(scoreSum / scoreCount, 2) : undefined
+
+  const reqEarned = roundTo(requiredCreditEarned, 2)
+  const elecEarned = roundTo(electiveCreditEarned, 2)
+  const reqFailed = roundTo(requiredCreditFailed, 2)
+
+  return {
+    requiredCreditEarned: String(reqEarned),
+    numericRequiredCreditEarned: reqEarned,
+    electiveCreditEarned: String(elecEarned),
+    numericElectiveCreditEarned: elecEarned,
+    requiredCreditFailed: String(reqFailed),
+    numericRequiredCreditFailed: reqFailed,
+    ...(gpa !== undefined
+      ? {
+          gpaInitial: gpa.toFixed(2),
+          numericGpaInitial: gpa,
+          gpaHighest: gpa.toFixed(2),
+          numericGpaHighest: gpa,
+        }
+      : {}),
+    ...(weightedAvg !== undefined
+      ? {
+          weightedAvg: weightedAvg.toFixed(2),
+          numericWeightedAvg: weightedAvg,
+        }
+      : {}),
+    ...(arithmeticAvg !== undefined
+      ? {
+          arithmeticAvg: arithmeticAvg.toFixed(2),
+          numericArithmeticAvg: arithmeticAvg,
+        }
+      : {}),
+  }
+}
+
+export interface JnmcPersonalPlanRow {
+  jxjhdm?: string
+  jxjhbh?: string
+  nd?: string
+  jhlxdm?: string
+  jhlxmc?: string
+  sydx?: string
+  jhfxdm?: string
+  jhfxmc?: string
+  bz?: string
+}
+
+export interface JnmcTrainingPlanCourseRow {
+  rwdm?: string
+  jkcdm?: string
+  jxdfsdm?: string
+  jxdcd?: string | number
+  xnxqdm1?: string
+  jxnxqmc?: string
+  jkcmc?: string
+  jkcbh?: string
+  jzxs?: string | number
+  jxf?: string | number
+  jxdfsmc?: string
+  jkcdlmc?: string
+  jkcflmc?: string
+  jhfxmc?: string
+  zyfxmc?: string
+  zyfxdm?: string
+  jhfxdm?: string
+  cjdm?: string
+  ckcdm?: string
+  cxnxqmc?: string
+  ckcmc?: string
+  ckcbh?: string
+  czxs?: string | number
+  cxf?: string | number
+  zcj?: string | number
+  djcj?: string
+  ckcdldm?: string
+  cxdfsdm?: string
+  cxdfsmc?: string
+  ckcdlmc?: string
+  ckcflmc?: string
+}
+
+export interface JnmcAcademicWarningRow {
+  yjdm?: string
+  xnxqmc?: string
+  xsbh?: string
+  xsxm?: string
+  bjmc?: string
+  yjlxmc?: string
+  yjxx?: string
+  shztmc?: string
+}
+
+export function selectPrimaryPersonalPlan(
+  rows: readonly JnmcPersonalPlanRow[]
+): JnmcPersonalPlanRow | undefined {
+  return rows.find((r) => String(r.jhlxdm ?? "").trim() === "01") ?? rows[0]
+}
+
+export function mapTrainingPlanRows(rows: readonly JnmcTrainingPlanCourseRow[]): TrainingPlan[] {
+  const result: TrainingPlan[] = []
+  for (const row of rows) {
+    const courseName = row.jkcmc?.trim()
+    if (!courseName) continue
+
+    const required =
+      String(row.jxdcd ?? "").trim() === "1" || (row.jxdfsmc?.includes("必修") ?? false)
+    const credit =
+      row.jxf !== undefined && row.jxf !== null && String(row.jxf).trim() !== ""
+        ? String(row.jxf).trim()
+        : undefined
+    const term =
+      row.jxnxqmc?.trim() || (row.xnxqdm1?.trim() ? formatSemesterDisplay(row.xnxqdm1) : undefined)
+    const groupParts = [row.jkcflmc?.trim(), row.jhfxmc?.trim(), row.zyfxmc?.trim()].filter(Boolean)
+    const courseGroup = groupParts.length > 0 ? groupParts.join(" · ") : undefined
+
+    result.push({
+      courseName,
+      ...(row.jkcbh?.trim() ? { courseCode: row.jkcbh.trim() } : {}),
+      ...(credit ? { credit } : {}),
+      ...(row.jkcdlmc?.trim() ? { courseType: row.jkcdlmc.trim() } : {}),
+      required,
+      ...(term ? { term } : {}),
+      ...(courseGroup ? { courseGroup } : {}),
+    })
+  }
+  return result
+}
+
+export function parseInnovationCreditsFromAuditHtml(html?: string): number {
+  if (!html) return 0
+  const match = /\bvar\s+cxxf\s*=\s*([0-9]+(?:\.[0-9]+)?)/i.exec(html)
+  if (!match?.[1]) return 0
+  const val = Number.parseFloat(match[1])
+  return Number.isNaN(val) ? 0 : val
+}
+
+function parseNumericField(val: string | number | undefined): number {
+  if (val === undefined || val === null) return Number.NaN
+  return Number.parseFloat(String(val).trim())
+}
+
+export function computeAcademicCompletion(
+  plan: JnmcPersonalPlanRow | undefined,
+  rows: readonly JnmcTrainingPlanCourseRow[],
+  auditHtml?: string
+): AcademicCompletion {
+  let totalRequired = 0
+  let completedRequired = 0
+  let completedPlanElective = 0
+  let completedGeneralElective = 0
+
+  for (const row of rows) {
+    const planCredit = parseNumericField(row.jxf)
+    const planHours = parseNumericField(row.jzxs)
+    const earnedCredit = parseNumericField(row.cxf)
+    const earnedHours = parseNumericField(row.czxs)
+    const score = parseNumericField(row.zcj)
+    const isRequired =
+      String(row.jxdcd ?? "").trim() === "1" || (row.jxdfsmc?.includes("必修") ?? false)
+
+    if (row.jkcmc?.trim() && isRequired && !Number.isNaN(planCredit) && planCredit > 0) {
+      totalRequired += planCredit
+    }
+
+    if (
+      String(row.ckcdldm ?? "").trim() === "05" &&
+      !Number.isNaN(score) &&
+      score >= 60 &&
+      !Number.isNaN(earnedCredit) &&
+      earnedCredit > 0
+    ) {
+      completedGeneralElective += earnedCredit
+    }
+
+    const planCode = row.jkcdm?.trim()
+    const earnedCode = row.ckcdm?.trim()
+    const isCompleted =
+      Boolean(planCode) &&
+      planCode === earnedCode &&
+      !Number.isNaN(score) &&
+      score >= 60 &&
+      !Number.isNaN(planCredit) &&
+      !Number.isNaN(earnedCredit) &&
+      earnedCredit >= planCredit &&
+      (Number.isNaN(planHours) || (!Number.isNaN(earnedHours) && earnedHours >= planHours))
+
+    if (isCompleted) {
+      if (isRequired) {
+        completedRequired += planCredit
+      } else {
+        completedPlanElective += planCredit
+      }
+    }
+  }
+
+  const innovationCredits = parseInnovationCreditsFromAuditHtml(auditHtml)
+  const numericTotalRequired = roundTo(totalRequired, 2)
+  const numericElective = roundTo(completedPlanElective + completedGeneralElective, 2)
+  const numericCompleted = roundTo(completedRequired + numericElective + innovationCredits, 2)
+
+  const planNameParts = [
+    plan?.nd?.trim() ? `${plan.nd.trim()}级` : "",
+    plan?.sydx?.trim() ?? "",
+    plan?.jhlxmc?.trim() ?? "",
+  ].filter(Boolean)
+  const planName = planNameParts.length > 0 ? planNameParts.join(" ") : undefined
+
+  return {
+    ...(planName ? { planName } : {}),
+    totalRequired: String(numericTotalRequired),
+    numericTotalRequired,
+    completed: String(numericCompleted),
+    numericCompleted,
+    elective: String(numericElective),
+    numericElective,
+    passed: numericTotalRequired > 0 && completedRequired >= numericTotalRequired,
+  }
+}
+
+export function mapAcademicWarningRows(
+  rows: readonly JnmcAcademicWarningRow[]
+): AcademicWarning[] {
+  return rows.map((row) => ({
+    warningType: row.yjlxmc?.trim() || "学籍预警",
+    warningLevel: row.shztmc?.trim() || "未申请",
+    ...(row.yjxx?.trim() ? { description: row.yjxx.trim() } : {}),
+    ...(row.xnxqmc?.trim() ? { term: row.xnxqmc.trim() } : {}),
+  }))
+}

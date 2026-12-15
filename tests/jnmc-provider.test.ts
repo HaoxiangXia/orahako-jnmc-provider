@@ -1,0 +1,412 @@
+import { describe, expect, it } from "vitest"
+import CryptoJS from "crypto-js"
+import { normalizeSemesterCode } from "../src/config"
+import { encryptJnmcPassword } from "../src/crypto"
+import {
+  computeAcademicCompletion,
+  mapAcademicWarningRows,
+  mapExamRows,
+  mapGradeRows,
+  mapScheduleRows,
+  mapTrainingPlanRows,
+  parseInnovationCreditsFromAuditHtml,
+  parseSectionRange,
+  parseStudentInfoHtml,
+  parseWeekList,
+  selectPrimaryPersonalPlan,
+} from "../src/parsers"
+
+describe("encryptJnmcPassword", () => {
+  it("encrypts password with verifycode repeated 4 times using AES-128-ECB", () => {
+    const cipherHex = encryptJnmcPassword("Secret123", "ab12")
+    const key = CryptoJS.enc.Utf8.parse("ab12ab12ab12ab12")
+    const decrypted = CryptoJS.AES.decrypt(
+      { ciphertext: CryptoJS.enc.Hex.parse(cipherHex) } as CryptoJS.lib.CipherParams,
+      key,
+      { mode: CryptoJS.mode.ECB, padding: CryptoJS.pad.Pkcs7 }
+    ).toString(CryptoJS.enc.Utf8)
+
+    expect(decrypted).toBe("Secret123")
+  })
+})
+
+describe("parsers", () => {
+  it("parses week ranges and odd/even flags", () => {
+    expect(parseWeekList("1-4")).toEqual([1, 2, 3, 4])
+    expect(parseWeekList("1-6(单),8,10-12(双)")).toEqual([1, 3, 5, 8, 10, 12])
+  })
+
+  it("parses section ranges", () => {
+    expect(parseSectionRange("01,02")).toEqual({ startSection: 1, endSection: 2 })
+    expect(parseSectionRange("0304")).toEqual({ startSection: 3, endSection: 4 })
+    expect(parseSectionRange("091011")).toEqual({ startSection: 9, endSection: 11 })
+    expect(parseSectionRange("01020304")).toEqual({ startSection: 1, endSection: 4 })
+  })
+
+  it("normalizes Orahako semester strings to JNMC xnxqdm codes", () => {
+    expect(normalizeSemesterCode("2026-2027-1")).toBe("202601")
+    expect(normalizeSemesterCode("2025-2026-2")).toBe("202502")
+    expect(normalizeSemesterCode("202601")).toBe("202601")
+    expect(normalizeSemesterCode("")).toBe("")
+    expect(normalizeSemesterCode(undefined)).toBe("")
+  })
+
+  it("maps schedule rows to Orahako Course objects", () => {
+    const courses = mapScheduleRows([
+      {
+        kcmc: "人体解剖学",
+        teaxms: "张老师",
+        zc: "1-8",
+        xq: "2",
+        jcdm: "01,02",
+        jxcdmc: "太白湖教学楼201",
+      },
+    ])
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      name: "人体解剖学",
+      teacher: "张老师",
+      weekDay: 2,
+      startSection: 1,
+      endSection: 2,
+      classroom: "太白湖教学楼201",
+      weekList: [1, 2, 3, 4, 5, 6, 7, 8],
+    })
+  })
+
+  it("maps grade rows to Orahako Grade objects", () => {
+    const grades = mapGradeRows([
+      {
+        xnxqmc: "2025-2026-1",
+        kcbh: "1001",
+        kcmc: "系统解剖学",
+        zcj: "88",
+        cjjd: "3.8",
+        xf: "4.5",
+        xdfsmc: "必修",
+        isactive: "1",
+      },
+    ])
+    expect(grades[0]).toMatchObject({
+      courseName: "系统解剖学",
+      numericScore: 88,
+      numericGradePoint: 3.8,
+      numericCredit: 4.5,
+      isMajor: true,
+      isPass: true,
+      isValid: true,
+    })
+  })
+
+  it("maps exam rows to Orahako Exam objects", () => {
+    const exams = mapExamRows(
+      [
+        {
+          kcmc: "生理学",
+          ksrq: "2026-12-20",
+          kssj: "09:00--11:00",
+          xqmc: "太白湖校区",
+          kscdmc: "1-302",
+          zwh: "18",
+          ksaplxmc: "期末考试",
+        },
+      ],
+      new Date("2026-12-15T10:00:00+08:00")
+    )
+    expect(exams[0]).toMatchObject({
+      name: "生理学",
+      startAt: "2026-12-20T09:00:00",
+      endAt: "2026-12-20T11:00:00",
+      status: "upcoming",
+      examLocation: "太白湖校区 1-302",
+      seatNumber: "18",
+    })
+  })
+
+  it("parses student info HTML", () => {
+    const html = `
+      <table>
+        <tr><th>学号</th><td>202505030122</td><th>姓名</th><td>测试同学</td></tr>
+        <tr><th>院系名称</th><td>基础医学院</td><th>专业名称</th><td>临床医学</td></tr>
+      </table>
+    `
+    expect(parseStudentInfoHtml(html)).toMatchObject({
+      studentId: "202505030122",
+      name: "测试同学",
+      department: "基础医学院",
+      major: "临床医学",
+    })
+  })
+})
+
+import { formatSemesterDisplay, JNMC_CLASS_PERIODS } from "../src/config"
+import {
+  buildCurrentWeekFromCalendar,
+  computeGpaStats,
+  parseSchedulePageMeta,
+  parseWeekCalendarDates,
+} from "../src/parsers"
+
+describe("timetable optional helpers & GPA stats", () => {
+  it("provides 14 JNMC class periods with valid start/end minutes", () => {
+    expect(JNMC_CLASS_PERIODS).toHaveLength(14)
+    expect(JNMC_CLASS_PERIODS[0]).toMatchObject({
+      section: 1,
+      startTime: "08:00",
+      endTime: "08:40",
+      startMinute: 480,
+      endMinute: 520,
+      isInUse: true,
+    })
+    expect(JNMC_CLASS_PERIODS[13]).toMatchObject({
+      section: 14,
+      startTime: "21:40",
+      endTime: "22:20",
+    })
+  })
+
+  it("formats Chengfang semester codes to Orahako display strings", () => {
+    expect(formatSemesterDisplay("202601")).toBe("2026-2027-1")
+    expect(formatSemesterDisplay("202502")).toBe("2025-2026-2")
+  })
+
+  it("parses schedule page meta (selected semester, current week, total weeks)", () => {
+    const html = `
+      <select id="xnxqdm" name="xnxqdm">
+        <option value="202502">2025-2026-2</option>
+        <option value="202601" selected="selected">2026-2027-1</option>
+      </select>
+      <select id="zc" name="zc">
+        <option value="">全部</option>
+        <option value="1">第1周</option>
+        <option value="15" selected>第15周</option>
+        <option value="22">第22周</option>
+      </select>
+    `
+    expect(parseSchedulePageMeta(html)).toEqual({
+      semesterCode: "202601",
+      currentWeek: 15,
+      totalWeeks: 22,
+    })
+  })
+
+  it("parses week calendar dates from getKbRq.action payload", () => {
+    const payload = [
+      [],
+      [
+        { rq: "2026-09-02", xqmc: "3" },
+        { rq: "2026-08-31", xqmc: "1" },
+        { rq: "2026-09-06", xqmc: "7" },
+      ],
+    ]
+    expect(parseWeekCalendarDates(payload)).toEqual({
+      weekStartDate: "2026-08-31",
+      weekEndDate: "2026-09-06",
+      weekDates: ["2026-08-31", "2026-09-02", "2026-09-06"],
+    })
+  })
+
+  it("computes current week from term calendar", () => {
+    const current = buildCurrentWeekFromCalendar(
+      {
+        semester: "2026-2027-1",
+        startDate: "2026-08-31",
+        totalWeeks: 22,
+        teachingWeeks: 18,
+        isInUse: true,
+      },
+      "2026-12-15"
+    )
+    expect(current.week).toBe(16)
+    expect(current.weekday).toBe(2)
+    expect(current.weekStartDate).toBe("2026-12-14")
+    expect(current.weekEndDate).toBe("2026-12-20")
+    expect(current.weekDates).toHaveLength(7)
+  })
+
+  it("computes GPA stats from grades", () => {
+    const stats = computeGpaStats([
+      {
+        courseName: "解剖学",
+        numericScore: 90,
+        numericGradePoint: 4.0,
+        numericCredit: 4.0,
+        isMajor: true,
+        isPass: true,
+        isValid: true,
+        isDegreeCourse: false,
+      },
+      {
+        courseName: "医学史",
+        numericScore: 80,
+        numericGradePoint: 3.0,
+        numericCredit: 2.0,
+        isMajor: false,
+        isPass: true,
+        isValid: true,
+        isDegreeCourse: false,
+      },
+      {
+        courseName: "生理学",
+        numericScore: 50,
+        numericGradePoint: 0,
+        numericCredit: 3.0,
+        isMajor: true,
+        isPass: false,
+        isValid: true,
+        isDegreeCourse: false,
+      },
+    ])
+    expect(stats).toMatchObject({
+      numericRequiredCreditEarned: 4,
+      numericElectiveCreditEarned: 2,
+      numericRequiredCreditFailed: 3,
+      numericGpaInitial: 2.44,
+      numericWeightedAvg: 74.44,
+      numericArithmeticAvg: 73.33,
+    })
+  })
+})
+
+describe("trainingPlan parsers", () => {
+  it("selects primary training plan (jhlxdm === '01')", () => {
+    const selected = selectPrimaryPersonalPlan([
+      { jxjhdm: "2", jhlxdm: "02", jhlxmc: "素质计划" },
+      { jxjhdm: "1", jhlxdm: "01", jhlxmc: "培养方案", nd: "2025", sydx: "应用心理学（本科）" },
+    ])
+    expect(selected?.jxjhdm).toBe("1")
+  })
+
+  it("maps training plan rows and skips extra-plan rows without jkcmc", () => {
+    const plans = mapTrainingPlanRows([
+      {
+        jkcmc: "高等数学",
+        jkcbh: "XX030",
+        jxf: "3",
+        jxdcd: "1",
+        jxdfsmc: "必修",
+        jkcdlmc: "专业课",
+        jkcflmc: "专业基础课程",
+        jxnxqmc: "2025-2026-1",
+      },
+      {
+        jkcmc: "交流与恋爱心理学",
+        jkcbh: "XXTS205006",
+        jxf: "1",
+        jxdcd: "3",
+        jxdfsmc: "选修",
+        jkcdlmc: "专业课",
+        jkcflmc: "专业基础课程",
+        xnxqdm1: "202501",
+      },
+      {
+        jkcmc: "",
+        ckcmc: "阅读与人文素养",
+        ckcdldm: "05",
+        cxf: "1",
+        zcj: "95",
+      },
+    ])
+
+    expect(plans).toHaveLength(2)
+    expect(plans[0]).toEqual({
+      courseName: "高等数学",
+      courseCode: "XX030",
+      credit: "3",
+      courseType: "专业课",
+      required: true,
+      term: "2025-2026-1",
+      courseGroup: "专业基础课程",
+    })
+    expect(plans[1]).toEqual({
+      courseName: "交流与恋爱心理学",
+      courseCode: "XXTS205006",
+      credit: "1",
+      courseType: "专业课",
+      required: false,
+      term: "2025-2026-1",
+      courseGroup: "专业基础课程",
+    })
+  })
+
+  it("computes academic completion including innovation credits and general electives", () => {
+    expect(parseInnovationCreditsFromAuditHtml("var cxxf = 0.3; // 创新学分")).toBe(0.3)
+
+    const completion = computeAcademicCompletion(
+      { jxjhdm: "1007961", nd: "2025", jhlxdm: "01", jhlxmc: "培养方案", sydx: "应用心理学（本科）" },
+      [
+        {
+          jkcmc: "高等数学",
+          jkcdm: "XX090",
+          ckcdm: "XX090",
+          jxdcd: "1",
+          jxf: "3",
+          jzxs: "48",
+          cxf: "3",
+          czxs: "48",
+          zcj: "74",
+        },
+        {
+          jkcmc: "生理学",
+          jkcdm: "YX014",
+          ckcdm: "YX014",
+          jxdcd: "1",
+          jxf: "2.5",
+          jzxs: "52",
+          cxf: "2.5",
+          czxs: "52",
+          zcj: "41",
+        },
+        {
+          jkcmc: "交流与恋爱心理学",
+          jkcdm: "1004039",
+          ckcdm: "1004039",
+          jxdcd: "3",
+          jxf: "1",
+          jzxs: "16",
+          cxf: "1",
+          czxs: "16",
+          zcj: "83",
+        },
+        {
+          jkcmc: "",
+          ckcmc: "阅读与人文素养",
+          ckcdldm: "05",
+          cxf: "1",
+          zcj: "95",
+        },
+      ],
+      "var cxxf = 0.3;"
+    )
+
+    expect(completion).toEqual({
+      planName: "2025级 应用心理学（本科） 培养方案",
+      totalRequired: "5.5",
+      numericTotalRequired: 5.5,
+      completed: "5.3",
+      numericCompleted: 5.3,
+      elective: "2",
+      numericElective: 2,
+      passed: false,
+    })
+  })
+
+  it("maps academic warning rows", () => {
+    const warnings = mapAcademicWarningRows([
+      {
+        xnxqmc: "2025-2026-2",
+        yjlxmc: "学分预警",
+        yjxx: "本学期不及格课程学分超过阈值",
+        shztmc: "",
+      },
+    ])
+    expect(warnings).toEqual([
+      {
+        warningType: "学分预警",
+        warningLevel: "未申请",
+        description: "本学期不及格课程学分超过阈值",
+        term: "2025-2026-2",
+      },
+    ])
+  })
+})
