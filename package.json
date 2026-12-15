@@ -1,6 +1,6 @@
 {
   "name": "orahako-jnmc-provider",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "author": "HaoxiangXia",
@@ -17,13 +17,13 @@
     "pack:plugin": "orahako pack ."
   },
   "dependencies": {
-    "@orahako/academic-sdk": "^0.6.0",
-    "@orahako/sdk": "^0.6.0",
+    "@orahako/academic-sdk": "^0.7.0",
+    "@orahako/sdk": "^0.6.1",
     "crypto-js": "^4.2.0"
   },
   "devDependencies": {
-    "@orahako/cli": "^0.6.0",
-    "@orahako/ui-primitives": "^0.6.0",
+    "@orahako/cli": "^0.6.1",
+    "@orahako/ui-primitives": "^0.6.1",
     "@types/crypto-js": "^4.2.2",
     "@types/node": "^22.0.0",
     "react": "^19.0.0",

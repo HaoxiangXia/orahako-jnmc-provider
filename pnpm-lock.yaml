@@ -9,21 +9,21 @@ importers:
   .:
     dependencies:
       '@orahako/academic-sdk':
-        specifier: ^0.6.0
-        version: 0.6.0(react@19.3.1)
+        specifier: ^0.7.0
+        version: 0.7.0(react@19.3.1)
       '@orahako/sdk':
-        specifier: ^0.6.0
-        version: 0.6.0(react@19.3.1)
+        specifier: ^0.6.1
+        version: 0.6.1(react@19.3.1)
       crypto-js:
         specifier: ^4.2.0
         version: 4.2.0
     devDependencies:
       '@orahako/cli':
-        specifier: ^0.6.0
-        version: 0.6.0(react@19.3.1)
+        specifier: ^0.6.1
+        version: 0.6.1(react@19.3.1)
       '@orahako/ui-primitives':
-        specifier: ^0.6.0
-        version: 0.6.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sonner@2.0.8(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
+        specifier: ^0.6.1
+        version: 0.6.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sonner@2.0.8(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
       '@types/crypto-js':
         specifier: ^4.2.2
         version: 4.2.2
@@ -236,23 +236,23 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@orahako/academic-sdk@0.6.0':
-    resolution: {integrity: sha512-eSAiFgITp7lONOCk74HLHd1RZsSQDIqzaoRk69Npsxwbw0wNCgVpXbflKsBnr3bprPAQ6iJItyVNryxPHKJFaw==}
+  '@orahako/academic-sdk@0.7.0':
+    resolution: {integrity: sha512-3buJTU0055j9jamRXx7RYWK7xFuFLaeS0sUP/0UNzuBp/ArVBWC7yR1ZtiQboGLlk/HIjBuRlbYb1UxSmBvazA==}
     peerDependencies:
       react: ^19.2.0
 
-  '@orahako/cli@0.6.0':
-    resolution: {integrity: sha512-4/iy4ueQUup3Q0SG58TmR6rPyhbQTPQmaVeQEdeewp8iMRzulf7t+Vw5vLZ2WJSODWnKEvGB9cr0TWynVWJ8Qw==}
+  '@orahako/cli@0.6.1':
+    resolution: {integrity: sha512-rG6BgA3HI5ACOLPcM49jfR1rlb25PZoogPRcdybfxUFqPpNLQfw89QPa/O4ecdj983l8KG7DYUA9bF2v15zfwA==}
     engines: {node: '>=20'}
     hasBin: true
 
-  '@orahako/sdk@0.6.0':
-    resolution: {integrity: sha512-t0D665i3QcmOSOhjAulI09eBqqlQ//i5VjZR3VT/m1vW1G1/D3JPfhiIFoKstohgDcUQwWKmHZ3p/MfhyyUJLg==}
+  '@orahako/sdk@0.6.1':
+    resolution: {integrity: sha512-scAm+woR4v0jkjrx3KU2MxBN/QPfdycUpMLokXEElaPVeZXidR6zFK+Y5elzxysXyDrV9A+mFPCPTUGVufTr1Q==}
     peerDependencies:
       react: ^19.2.0
 
-  '@orahako/ui-primitives@0.6.0':
-    resolution: {integrity: sha512-oq5k38FEN1gMX0N9HBG15f02E6TTvnnonNN1qGHG1XJ9sTK9Hn4MFYvRjtMyifwlrdAJPW7Y3wRV1SnyAyP7JQ==}
+  '@orahako/ui-primitives@0.6.1':
+    resolution: {integrity: sha512-cS4b4gUR+wZdtYD5RIad3HzFhneb4bxO/j5T/E75jaYx0hNj5X5yRM13cw31i1njPEGux6UxITCh4FipuOKejg==}
     peerDependencies:
       react: ^19.0.0
       react-dom: ^19.0.0
@@ -1803,14 +1803,14 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@orahako/academic-sdk@0.6.0(react@19.3.1)':
+  '@orahako/academic-sdk@0.7.0(react@19.3.1)':
     dependencies:
-      '@orahako/sdk': 0.6.0(react@19.3.1)
+      '@orahako/sdk': 0.6.1(react@19.3.1)
       react: 19.3.1
 
-  '@orahako/cli@0.6.0(react@19.3.1)':
+  '@orahako/cli@0.6.1(react@19.3.1)':
     dependencies:
-      '@orahako/sdk': 0.6.0(react@19.3.1)
+      '@orahako/sdk': 0.6.1(react@19.3.1)
       '@tailwindcss/postcss': 4.3.5
       esbuild: 0.28.2
       fflate: 0.8.4
@@ -1820,12 +1820,12 @@ snapshots:
     transitivePeerDependencies:
       - react
 
-  '@orahako/sdk@0.6.0(react@19.3.1)':
+  '@orahako/sdk@0.6.1(react@19.3.1)':
     dependencies:
       react: 19.3.1
       semver: 7.8.6
 
-  '@orahako/ui-primitives@0.6.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sonner@2.0.8(react-dom@19.3.1(react@19.3.1))(react@19.3.1))':
+  '@orahako/ui-primitives@0.6.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sonner@2.0.8(react-dom@19.3.1(react@19.3.1))(react@19.3.1))':
     dependencies:
       class-variance-authority: 0.7.1
       clsx: 2.1.1

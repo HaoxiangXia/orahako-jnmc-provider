@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - '@orahako/academic-sdk@0.7.0'
+  - '@orahako/sdk@0.6.1'
+  - '@orahako/cli@0.6.1'
+  - '@orahako/ui-primitives@0.6.1'

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import CryptoJS from "crypto-js"
 import { normalizeSemesterCode } from "../src/config"
 import { encryptJnmcPassword } from "../src/crypto"
+import { createJnmcSchoolProvider } from "../src/jnmc-provider"
 import {
   computeAcademicCompletion,
   mapAcademicWarningRows,
@@ -408,5 +409,38 @@ describe("trainingPlan parsers", () => {
         term: "2025-2026-2",
       },
     ])
+  })
+})
+
+describe("auth slice eager captcha contract", () => {
+  it("declares captchaMode='always', loginUi, and supports refreshCaptcha", async () => {
+    const fetchWithJar = vi.fn(async () => ({
+      status: 200,
+      headers: { "content-type": "image/jpeg;charset=UTF-8" },
+      arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff]).buffer,
+      text: async () => "",
+    }))
+    const provider = createJnmcSchoolProvider({
+      http: {} as never,
+      storage: {} as never,
+      i18n: {} as never,
+      query: { invalidate: vi.fn() } as never,
+      session: {
+        createCookieJar: () => ({ getAllCookies: async () => [] }),
+        fetchWithJar,
+        setArtifact: vi.fn(),
+        getArtifact: vi.fn(),
+        getSnapshot: () => ({}),
+        clearCredential: vi.fn(),
+        setSessionExpired: vi.fn(),
+      } as never,
+    })
+
+    const auth = provider.slices.auth!
+    expect(auth.captchaMode).toBe("always")
+    expect(auth.loginUi?.subtitle).toContain("济宁医学院")
+    const refreshed = await auth.refreshCaptcha?.()
+    expect(refreshed).toMatch(/^data:image\/jpeg;base64,/)
+    expect(fetchWithJar).toHaveBeenCalledTimes(1)
   })
 })

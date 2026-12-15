@@ -493,6 +493,14 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
     },
     slices: {
       auth: {
+        captchaMode: "always",
+        loginUi: {
+          subtitle: "使用济宁医学院教务系统账号登录",
+          usernameLabel: "学号",
+          usernamePlaceholder: "请输入学号",
+          passwordLabel: "密码",
+          passwordPlaceholder: "请输入教务密码",
+        },
         prepareLogin,
         resetLoginSession,
         login,
@@ -500,6 +508,11 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
         checkAuthStatus,
         isAuthenticated: () => authenticated,
         getCaptchaUrl: () => captchaDataUrl,
+        refreshCaptcha: async () => {
+          captchaDataUrl = null
+          await prepareLogin()
+          return captchaDataUrl
+        },
         checkCaptchaNeeded: async () => {
           if (!captchaDataUrl) {
             await prepareLogin()

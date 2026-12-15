@@ -23,7 +23,7 @@ const JNMC_INJECT = ["i18n", "storage", "providers", "http", "session", "query"]
 export const manifest: PluginManifest = {
   id: JNMC_PLUGIN_ID,
   name: "济宁医学院教务",
-  version: "1.0.0",
+  version: "1.0.1",
   apiVersion: PLUGIN_API_VERSION,
   kind: "provider",
   entry: "dist/index.js",
