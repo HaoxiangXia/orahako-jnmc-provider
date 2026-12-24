@@ -75,6 +75,227 @@ describe("parsers", () => {
     })
   })
 
+  it("merges same-time split-group rows with group annotations in note", () => {
+    const courses = mapScheduleRows([
+      {
+        dgksdm: "3371996",
+        flfzmc: "分组1",
+        kcbh: "JS020",
+        kcmc: "心理统计学",
+        teaxms: "张傲雪",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+        sknrjj: "两因素重复测量设计的方差分析",
+      },
+      {
+        dgksdm: "3371997",
+        flfzmc: "分组2",
+        kcbh: "JS020",
+        kcmc: "心理统计学",
+        teaxms: "李妮娜",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+        sknrjj: "两因素重复测量设计的方差分析",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      name: "心理统计学",
+      code: "JS020",
+      teacher: "张傲雪 / 李妮娜",
+      classroom: "心理测量室314/316",
+      weekDay: 4,
+      startSection: 6,
+      endSection: 7,
+      classId: "25级心理本-1[1-26]",
+      classType: "实验教学",
+      note: "分组1: 张傲雪 / 分组2: 李妮娜 · 两因素重复测量设计的方差分析",
+    })
+    expect(courses[0].raw?.mergedRows).toHaveLength(2)
+  })
+
+  it("merges same-time split-group rows with different classrooms and includes room in group note", () => {
+    const courses = mapScheduleRows([
+      {
+        dgksdm: "1",
+        flfzmc: "分组1",
+        kcmc: "心理统计学",
+        teaxms: "张傲雪",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314",
+        jxhjmc: "实验教学",
+      },
+      {
+        dgksdm: "2",
+        flfzmc: "分组2",
+        kcmc: "心理统计学",
+        teaxms: "李妮娜",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室316",
+        jxhjmc: "实验教学",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      teacher: "张傲雪 / 李妮娜",
+      classroom: "心理测量室314 / 心理测量室316",
+      note: "分组1: 张傲雪 (心理测量室314) / 分组2: 李妮娜 (心理测量室316)",
+    })
+    expect(courses[0].raw?.mergedRows).toHaveLength(2)
+  })
+
+  it("keeps group label without repeating teacher for single grouped row", () => {
+    const courses = mapScheduleRows([
+      {
+        flfzmc: "分组1",
+        kcmc: "心理统计学",
+        teaxms: "李文福",
+        zc: "10",
+        xq: "2",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+        sknrjj: "平均数的显著性检验",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      teacher: "李文福",
+      note: "分组1 · 平均数的显著性检验",
+    })
+    expect(courses[0].raw?.mergedRows).toBeUndefined()
+  })
+
+  it("preserves different courses scheduled at the same time", () => {
+    const courses = mapScheduleRows([
+      {
+        kcmc: "生理学",
+        teaxms: "王培香",
+        zc: "14",
+        xq: "4",
+        jcdm: "0607",
+        jxcdmc: "214教室",
+        jxhjmc: "理论教学",
+      },
+      {
+        kcmc: "心理统计学",
+        teaxms: "李妮娜",
+        zc: "14",
+        xq: "4",
+        jcdm: "0607",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+      },
+    ])
+
+    expect(courses).toHaveLength(2)
+    expect(courses.map((c) => c.name)).toEqual(["生理学", "心理统计学"])
+  })
+
+  it("merges consecutive single-section rows even when out of order", () => {
+    const courses = mapScheduleRows([
+      {
+        dgksdm: "3404006",
+        kcbh: "WY001A3",
+        kcmc: "大学英语3",
+        teaxms: "崔运君",
+        zc: "16",
+        xq: "4",
+        jcdm: "09",
+        jxbmc: "25级心理本-1",
+        jxcdmc: "301",
+        jxhjmc: "实验教学",
+        sknrjj: "大学英语3",
+      },
+      {
+        dgksdm: "3404005",
+        kcbh: "WY001A3",
+        kcmc: "大学英语3",
+        teaxms: "崔运君",
+        zc: "16",
+        xq: "4",
+        jcdm: "08",
+        jxbmc: "25级心理本-1",
+        jxcdmc: "301",
+        jxhjmc: "实验教学",
+        sknrjj: "大学英语3",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      name: "大学英语3",
+      teacher: "崔运君",
+      weekDay: 4,
+      startSection: 8,
+      endSection: 9,
+    })
+    expect(courses[0].raw?.mergedRows).toHaveLength(2)
+  })
+
+  it("does not merge consecutive sections across lunch or dinner breaks", () => {
+    const courses = mapScheduleRows([
+      {
+        kcmc: "生理学",
+        teaxms: "张老师",
+        zc: "10",
+        xq: "1",
+        jcdm: "0405",
+        jxcdmc: "214教室",
+      },
+      {
+        kcmc: "生理学",
+        teaxms: "张老师",
+        zc: "10",
+        xq: "1",
+        jcdm: "0607",
+        jxcdmc: "214教室",
+      },
+      {
+        kcmc: "大学英语3",
+        teaxms: "李老师",
+        zc: "10",
+        xq: "2",
+        jcdm: "0910",
+        jxcdmc: "301",
+      },
+      {
+        kcmc: "大学英语3",
+        teaxms: "李老师",
+        zc: "10",
+        xq: "2",
+        jcdm: "1112",
+        jxcdmc: "301",
+      },
+    ])
+
+    expect(courses).toHaveLength(4)
+    expect(courses.map((c) => [c.name, c.startSection, c.endSection])).toEqual([
+      ["生理学", 4, 5],
+      ["生理学", 6, 7],
+      ["大学英语3", 9, 10],
+      ["大学英语3", 11, 12],
+    ])
+  })
+
   it("maps grade rows to Orahako Grade objects", () => {
     const grades = mapGradeRows([
       {

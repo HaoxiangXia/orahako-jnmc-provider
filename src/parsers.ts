@@ -11,7 +11,7 @@ import type {
   TermCalendar,
   TrainingPlan,
 } from "@orahako/academic-sdk"
-import { formatSemesterDisplay } from "./config"
+import { formatSemesterDisplay, JNMC_SCHEDULE_RULES } from "./config"
 
 export interface JnmcScheduleRow {
   kcmc?: string
@@ -28,6 +28,8 @@ export interface JnmcScheduleRow {
   sknrjj?: string
   bzsm?: string
   kcbh?: string
+  dgksdm?: string
+  flfzmc?: string
 }
 
 export interface JnmcGradeRow {
@@ -140,8 +142,118 @@ export function parseSectionRange(jcdm?: string): { startSection: number; endSec
   return { startSection: 1, endSection: 1 }
 }
 
+function uniqueNonEmpty(values: ReadonlyArray<string | undefined>): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of values) {
+    const trimmed = raw?.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function extractRawRows(raw?: Record<string, unknown>): Record<string, unknown>[] {
+  if (!raw) return []
+  const merged = raw.mergedRows
+  if (Array.isArray(merged)) {
+    return merged.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+  }
+  return [raw]
+}
+
+function combineMergedRaw(
+  firstRaw: Record<string, unknown> | undefined,
+  secondRaw: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  const allRows = [...extractRawRows(firstRaw), ...extractRawRows(secondRaw)]
+  if (allRows.length === 0) return undefined
+  if (allRows.length === 1) return allRows[0]
+  return {
+    ...allRows[0],
+    mergedRows: allRows,
+  }
+}
+
+function mergeAdjacentCourses(courses: readonly Course[]): Course[] {
+  const mealBreaks = new Set<number>(
+    [JNMC_SCHEDULE_RULES.lunchAfter, JNMC_SCHEDULE_RULES.dinnerAfter].filter(
+      (n): n is number => typeof n === "number" && Number.isFinite(n)
+    )
+  )
+
+  interface IndexedCourse {
+    index: number
+    course: Course
+  }
+
+  const groups = new Map<string, IndexedCourse[]>()
+  courses.forEach((course, index) => {
+    const key = [
+      course.name,
+      course.weekDay,
+      course.weekList?.join(",") ?? course.weeks ?? "",
+      course.teacher ?? "",
+      course.classroom ?? "",
+      course.classType ?? "",
+      course.classId ?? "",
+      course.note ?? "",
+      course.code ?? "",
+    ].join("\u0000")
+    const list = groups.get(key)
+    if (list) {
+      list.push({ index, course })
+    } else {
+      groups.set(key, [{ index, course }])
+    }
+  })
+
+  const mergedWithIndex: IndexedCourse[] = []
+  for (const group of groups.values()) {
+    const sorted = [...group].sort(
+      (a, b) => a.course.startSection - b.course.startSection || a.course.endSection - b.course.endSection
+    )
+    let current: IndexedCourse = sorted[0]
+    for (let i = 1; i < sorted.length; i += 1) {
+      const next = sorted[i]
+      if (
+        current.course.endSection + 1 === next.course.startSection &&
+        !mealBreaks.has(current.course.endSection)
+      ) {
+        current = {
+          index: Math.min(current.index, next.index),
+          course: {
+            ...current.course,
+            endSection: Math.max(current.course.endSection, next.course.endSection),
+            raw: combineMergedRaw(current.course.raw, next.course.raw),
+          },
+        }
+      } else {
+        mergedWithIndex.push(current)
+        current = next
+      }
+    }
+    mergedWithIndex.push(current)
+  }
+
+  mergedWithIndex.sort((a, b) => a.index - b.index)
+  return mergedWithIndex.map((item) => item.course)
+}
+
 export function mapScheduleRows(rows: readonly JnmcScheduleRow[], filterWeek?: number): Course[] {
-  const courses: Course[] = []
+  interface ScheduleBucket {
+    name: string
+    weekDay: number
+    startSection: number
+    endSection: number
+    weekList: number[]
+    classId: string
+    classType: string
+    rows: JnmcScheduleRow[]
+  }
+
+  const buckets = new Map<string, ScheduleBucket>()
 
   for (const row of rows) {
     const weekDay = Number.parseInt(String(row.xq ?? "0"), 10)
@@ -153,26 +265,91 @@ export function mapScheduleRows(rows: readonly JnmcScheduleRow[], filterWeek?: n
     }
 
     const { startSection, endSection } = parseSectionRange(row.jcdm)
-    const noteParts = [row.sknrjj?.trim(), row.bzsm?.trim()].filter(Boolean)
+    const name = row.kcmc?.trim() || "未命名课程"
+    const classId = row.jxbmc?.trim() || ""
+    const classType = row.jxhjmc?.trim() || ""
+    const weekKey = weekList.length > 0 ? weekList.join(",") : (row.zc?.trim() ?? "")
+    const key = [name, weekDay, startSection, endSection, weekKey, classType, classId].join("\u0000")
 
-    courses.push({
-      name: row.kcmc?.trim() || "未命名课程",
-      ...(row.kcbh ? { code: row.kcbh.trim() } : {}),
-      ...(row.teaxms ? { teacher: row.teaxms.trim() } : {}),
-      ...(row.jxcdmc ? { classroom: row.jxcdmc.trim() } : {}),
-      weekDay,
-      startSection,
-      endSection,
-      ...(row.zc ? { weeks: row.zc.trim() } : {}),
-      ...(weekList.length > 0 ? { weekList } : {}),
-      ...(row.jxbmc ? { classId: row.jxbmc.trim() } : {}),
-      ...(row.jxhjmc ? { classType: row.jxhjmc.trim() } : {}),
+    const existing = buckets.get(key)
+    if (existing) {
+      existing.rows.push(row)
+    } else {
+      buckets.set(key, {
+        name,
+        weekDay,
+        startSection,
+        endSection,
+        weekList,
+        classId,
+        classType,
+        rows: [row],
+      })
+    }
+  }
+
+  const stageACourses: Course[] = []
+
+  for (const bucket of buckets.values()) {
+    const bucketRows = bucket.rows
+    const teachers = uniqueNonEmpty(bucketRows.map((r) => r.teaxms))
+    const classrooms = uniqueNonEmpty(bucketRows.map((r) => r.jxcdmc))
+    const code = uniqueNonEmpty(bucketRows.map((r) => r.kcbh))[0]
+    const weeks = uniqueNonEmpty(bucketRows.map((r) => r.zc))[0]
+
+    const hasGroup = bucketRows.some((r) => Boolean(r.flfzmc?.trim()))
+    let groupNote = ""
+    if (hasGroup) {
+      if (bucketRows.length === 1) {
+        groupNote = bucketRows[0].flfzmc?.trim() ?? ""
+      } else {
+        const groupParts = uniqueNonEmpty(
+          bucketRows.map((r) => {
+            const group = r.flfzmc?.trim()
+            if (!group) return undefined
+            const teacher = r.teaxms?.trim()
+            const room = r.jxcdmc?.trim()
+            if (classrooms.length > 1 && room) {
+              return `${group}: ${teacher || "未指定教师"} (${room})`
+            }
+            return teacher ? `${group}: ${teacher}` : group
+          })
+        )
+        groupNote = groupParts.join(" / ")
+      }
+    }
+
+    const contentNotes = uniqueNonEmpty(
+      bucketRows.flatMap((r) => [r.sknrjj, r.bzsm])
+    )
+    const noteParts = [groupNote, ...contentNotes].filter(Boolean)
+
+    const raw: Record<string, unknown> =
+      bucketRows.length === 1
+        ? (bucketRows[0] as unknown as Record<string, unknown>)
+        : {
+            ...(bucketRows[0] as unknown as Record<string, unknown>),
+            mergedRows: bucketRows,
+          }
+
+    stageACourses.push({
+      name: bucket.name,
+      ...(code ? { code } : {}),
+      ...(teachers.length > 0 ? { teacher: teachers.join(" / ") } : {}),
+      ...(classrooms.length > 0 ? { classroom: classrooms.join(" / ") } : {}),
+      weekDay: bucket.weekDay,
+      startSection: bucket.startSection,
+      endSection: bucket.endSection,
+      ...(weeks ? { weeks } : {}),
+      ...(bucket.weekList.length > 0 ? { weekList: bucket.weekList } : {}),
+      ...(bucket.classId ? { classId: bucket.classId } : {}),
+      ...(bucket.classType ? { classType: bucket.classType } : {}),
       ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
-      raw: row as unknown as Record<string, unknown>,
+      raw,
     })
   }
 
-  return courses
+  return mergeAdjacentCourses(stageACourses)
 }
 
 function isPassingGrade(scoreText?: string): boolean {
