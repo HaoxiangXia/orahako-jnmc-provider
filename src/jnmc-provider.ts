@@ -5,11 +5,23 @@ import {
   type AcademicCompletion,
   type AcademicWarning,
   type AuthStatus,
+  type CatalogPage,
+  type CatalogQueryOptions,
   type ClassPeriod,
   type Course,
   type Credential,
+  type CreditBatch,
+  type CreditDeclaration,
+  type CreditQueryOptions,
+  type CreditRecord,
+  type CreditSummary,
   type CurrentWeek,
   type CurrentWeekQueryOptions,
+  type EvaluationDetail,
+  type EvaluationDetailQuery,
+  type EvaluationSubmitInput,
+  type EvaluationTask,
+  type EvaluationType,
   type Exam,
   type ExamQueryOptions,
   type GPAStats,
@@ -18,6 +30,7 @@ import {
   type GradeDistribution,
   type GradeQueryOptions,
   type GradeStatistics,
+  type LibraryActivity,
   type LoginStep1Input,
   type LoginStep1Result,
   type PageQueryOptions,
@@ -29,6 +42,7 @@ import {
   type StudentInfo,
   type TermCalendar,
   type TermCalendarQueryOptions,
+  type TermQueryOptions,
   type TrainingPlan,
   type UnscheduledCourseQueryOptions,
 } from "@orahako/academic-sdk"
@@ -56,14 +70,22 @@ import { arrayBufferToBase64, encryptJnmcPassword } from "./crypto"
 import {
   buildCurrentWeekFromCalendar,
   computeAcademicCompletion,
+  computeCreditSummary,
   computeGpaStats,
   computeGradeDistribution,
   computeGradeStatistics,
   getShanghaiTodayYmd,
+  JNMC_EVALUATION_TYPE_NAMES,
   mapAcademicWarningRows,
+  mapCreditBatches,
+  mapCreditDeclarations,
+  mapCreditRecords,
+  mapEvaluationTasks,
+  mapEvaluationViewDetail,
   mapExamRows,
   mapGradeRows,
   mapScheduleRows,
+  mapSecondClassActivities,
   mapTrainingPlanRows,
   mapUnscheduledCourseTasks,
   parseSchedulePageMeta,
@@ -72,10 +94,15 @@ import {
   selectPrimaryPersonalPlan,
   type JnmcAcademicWarningRow,
   type JnmcCourseTaskRow,
+  type JnmcCreditRow,
+  type JnmcEvaluationRow,
+  type JnmcEvaluationTypeCode,
+  type JnmcEvaluationViewItem,
   type JnmcExamRow,
   type JnmcGradeRow,
   type JnmcPersonalPlanRow,
   type JnmcScheduleRow,
+  type JnmcSecondClassActivityRow,
   type JnmcTrainingPlanCourseRow,
   type SchedulePageMeta,
 } from "./parsers"
@@ -366,6 +393,32 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
     }
   }
 
+  async function fetchAllCreditRows(): Promise<JnmcCreditRow[]> {
+    return fetchAllJsonDatagrid<JnmcCreditRow>(JNMC_ENDPOINTS.creditRecordsList, {}, 200)
+  }
+
+  function normalizeEvaluationType(evalType?: string): JnmcEvaluationTypeCode {
+    return evalType?.trim() === "qzpj" ? "qzpj" : "qmpj"
+  }
+
+  async function fetchEvaluationRows(
+    evalType: JnmcEvaluationTypeCode,
+    semester?: string
+  ): Promise<JnmcEvaluationRow[]> {
+    const semesterCode = normalizeSemesterCode(semester) || getDefaultSemesterCode()
+    const url = `${JNMC_ENDPOINTS.evaluationList}?lx=${encodeURIComponent(evalType)}`
+    return fetchAllJsonDatagrid<JnmcEvaluationRow>(
+      url,
+      {
+        xnxqdm: semesterCode,
+        primarySort: " dm asc",
+        sort: "jkrq",
+        order: "asc",
+      },
+      100
+    )
+  }
+
   async function prepareLogin(): Promise<void> {
     if (inFlightCaptcha) return inFlightCaptcha
     inFlightCaptcha = (async () => {
@@ -630,6 +683,85 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
           return mapExamRows(rows)
         },
       },
+      evaluation: {
+        async getEvaluationTypes(options?: TermQueryOptions): Promise<EvaluationType[]> {
+          const types: JnmcEvaluationTypeCode[] = ["qzpj", "qmpj"]
+          const [qzRows, qmRows] = await Promise.all([
+            fetchEvaluationRows("qzpj", options?.semester),
+            fetchEvaluationRows("qmpj", options?.semester),
+          ])
+          const rowsByType: Record<JnmcEvaluationTypeCode, JnmcEvaluationRow[]> = {
+            qzpj: qzRows,
+            qmpj: qmRows,
+          }
+          return types.map((code) => ({
+            code,
+            name: JNMC_EVALUATION_TYPE_NAMES[code],
+            count: rowsByType[code].filter((row) => !row.pjdm?.trim()).length,
+          }))
+        },
+        async getPendingEvaluations(
+          evalType: string,
+          options?: TermQueryOptions
+        ): Promise<EvaluationTask[]> {
+          const normalized = normalizeEvaluationType(evalType)
+          const rows = await fetchEvaluationRows(normalized, options?.semester)
+          return mapEvaluationTasks(rows, normalized).filter((task) => !task.wjid)
+        },
+        async getEvaluationTasks(options?: TermQueryOptions): Promise<EvaluationTask[]> {
+          const [qzRows, qmRows] = await Promise.all([
+            fetchEvaluationRows("qzpj", options?.semester),
+            fetchEvaluationRows("qmpj", options?.semester),
+          ])
+          return [
+            ...mapEvaluationTasks(qzRows, "qzpj"),
+            ...mapEvaluationTasks(qmRows, "qmpj"),
+          ]
+        },
+        async getEvaluationDetail(query: EvaluationDetailQuery): Promise<EvaluationDetail> {
+          const pjdm = query.groupNo?.trim()
+          if (!pjdm) {
+            return { wjid: query.groupNo, questions: [] }
+          }
+          const url = `${JNMC_ENDPOINTS.evaluationViewData}?pjdm=${encodeURIComponent(pjdm)}`
+          const res = await requestWithJar(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            body: "",
+          })
+          const text = await res.text()
+          if (isLoginPageHtml(text)) {
+            authenticated = false
+            throw new ProviderError(
+              ProviderErrorCode.AUTH_SESSION_EXPIRED,
+              "教务会话已过期，请重新登录"
+            )
+          }
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(text)
+          } catch {
+            return { wjid: pjdm, questions: [] }
+          }
+          const items = Array.isArray(parsed)
+            ? (parsed as JnmcEvaluationViewItem[])
+            : parsed &&
+                typeof parsed === "object" &&
+                Array.isArray((parsed as { rows?: unknown }).rows)
+              ? ((parsed as { rows: JnmcEvaluationViewItem[] }).rows)
+              : []
+          return mapEvaluationViewDetail(pjdm, items)
+        },
+        async submitEvaluation(_input: EvaluationSubmitInput): Promise<void> {
+          throw new ProviderError(
+            ProviderErrorCode.BACKEND_BUSINESS_ERROR,
+            "当前教务未开放评教时段，暂不支持提交评教"
+          )
+        },
+      },
       studentProfile: {
         async getStudentInfo(): Promise<StudentInfo> {
           const res = await requestWithJar(JNMC_ENDPOINTS.studentInfoPage, { method: "GET" })
@@ -658,6 +790,56 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
             100
           )
           return mapAcademicWarningRows(rows)
+        },
+      },
+      credits: {
+        async getCreditBatches(): Promise<CreditBatch[]> {
+          const rows = await fetchAllCreditRows()
+          return mapCreditBatches(rows)
+        },
+        async getCreditDeclarations(options?: CreditQueryOptions): Promise<CreditDeclaration[]> {
+          const rows = await fetchAllCreditRows()
+          return mapCreditDeclarations(rows, options)
+        },
+        async getCreditRecords(options?: CreditQueryOptions): Promise<CreditRecord[]> {
+          const rows = await fetchAllCreditRows()
+          return mapCreditRecords(rows, options)
+        },
+        async getAllCreditRecords(): Promise<CreditRecord[]> {
+          const rows = await fetchAllCreditRows()
+          return mapCreditRecords(rows)
+        },
+        async getCreditSummary(): Promise<CreditSummary> {
+          const rows = await fetchAllCreditRows()
+          return computeCreditSummary(rows)
+        },
+        async getCreditCompetitions(options?: CatalogQueryOptions) {
+          return {
+            items: [],
+            pageIndex: options?.pageIndex ?? 1,
+            totalPages: 0,
+            totalRecords: 0,
+          }
+        },
+        async getCreditLibraryActivities(
+          options?: CatalogQueryOptions
+        ): Promise<CatalogPage<LibraryActivity>> {
+          const pageIndex = options?.pageIndex ?? 1
+          const pageSize = 20
+          const { total, rows } = await fetchJsonDatagridPage<JnmcSecondClassActivityRow>(
+            JNMC_ENDPOINTS.secondClassActivities,
+            {
+              page: pageIndex,
+              rows: pageSize,
+              ...(options?.keyword?.trim() ? { hdmc: options.keyword.trim() } : {}),
+            }
+          )
+          return {
+            items: mapSecondClassActivities(rows),
+            pageIndex,
+            totalPages: total > 0 ? Math.ceil(total / pageSize) : 0,
+            totalRecords: total,
+          }
         },
       },
     },

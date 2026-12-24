@@ -28,6 +28,12 @@ export const JNMC_ENDPOINTS = {
   trainingPlanCourses: `${JNMC_BASE_URL}/xsjxjhxx!getDataList.action`,
   academicWarningsList: `${JNMC_BASE_URL}/xsyjxx!getDataList.action`,
   courseTasksList: `${JNMC_BASE_URL}/xskktzd!getDataList.action`,
+  creditRecordsList: `${JNMC_BASE_URL}/xscxxfxx!getDataList.action`,
+  creditConversionList: `${JNMC_BASE_URL}/new/student/xfzh/getDataList`,
+  secondClassActivities: `${JNMC_BASE_URL}/new/student/XsHdgl/getDateList`,
+  evaluationPage: `${JNMC_BASE_URL}/new/student/teapj/pjList.page`,
+  evaluationList: `${JNMC_BASE_URL}/new/student/teapj/pjDatas`,
+  evaluationViewData: `${JNMC_BASE_URL}/new/student/teapj/viewPjData`,
 } as const
 
 export const JNMC_GPA_SCALE: ProviderGPAScale = {

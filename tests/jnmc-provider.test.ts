@@ -5,9 +5,15 @@ import { encryptJnmcPassword } from "../src/crypto"
 import { createJnmcSchoolProvider } from "../src/jnmc-provider"
 import {
   computeAcademicCompletion,
+  computeCreditSummary,
   computeGradeDistribution,
   computeGradeStatistics,
   mapAcademicWarningRows,
+  mapCreditBatches,
+  mapCreditDeclarations,
+  mapCreditRecords,
+  mapEvaluationTasks,
+  mapEvaluationViewDetail,
   mapExamRows,
   mapGradeRows,
   mapScheduleRows,
@@ -669,7 +675,7 @@ describe("auth slice eager captcha contract", () => {
   })
 })
 
-describe("Batch 1 parsers", () => {
+describe("Batch 1 & 2 parsers and slices", () => {
   it("maps unscheduled course tasks and distinguishes online vs in_person", () => {
     const courses = mapUnscheduledCourseTasks(
       [
@@ -795,5 +801,220 @@ describe("Batch 1 parsers", () => {
     expect(JNMC_GRADE_SCALE.letterOfGradeLevel("优秀")).toBe("A")
     expect(JNMC_GRADE_SCALE.letterOfGradeLevel("及格")).toBe("C")
     expect(JNMC_GRADE_SCALE.letterOfGradeLevel("不及格")).toBe("F")
+  })
+
+  it("maps credit batches, declarations, records, and summary", () => {
+    const rows = [
+      {
+        sbxfdm: "1337363",
+        xnxqmc: "2026-2027-1",
+        xmlxmc: "创新创业实践学分",
+        xmfl: "科研创新类",
+        sqxf: "1.9",
+        rdxf: "1.9",
+        shztdm: "3",
+        ztmc: "审核通过",
+        xsbh: "202505030122",
+        xsxm: "测试学生",
+        yxmc: "精神卫生学院",
+        zymc: "应用心理学（本科）",
+      },
+      {
+        sbxfdm: "1310408",
+        xnxqmc: "2025-2026-1",
+        xmlxmc: "创新创业实践学分",
+        xmfl: "科研创新类",
+        sqxf: "0.3",
+        rdxf: "0.3",
+        shztdm: "3",
+        ztmc: "审核通过",
+      },
+      {
+        sbxfdm: "999",
+        xnxqmc: "2025-2026-1",
+        xmlxmc: "待审核项目",
+        sqxf: "1.0",
+        rdxf: "1.0",
+        shztdm: "1",
+        ztmc: "审核中",
+      },
+    ]
+
+    expect(mapCreditBatches(rows)).toEqual([
+      { batchId: "2026-2027-1", name: "2026-2027-1" },
+      { batchId: "2025-2026-1", name: "2025-2026-1" },
+    ])
+    expect(mapCreditDeclarations(rows, { batchId: "2026-2027-1" })).toHaveLength(1)
+    expect(mapCreditRecords(rows, { itemName: "待审核" })).toHaveLength(1)
+    expect(computeCreditSummary(rows)).toEqual({
+      studentId: "202505030122",
+      name: "测试学生",
+      department: "精神卫生学院",
+      major: "应用心理学（本科）",
+      totalCredits: 2.2,
+    })
+  })
+
+  it("maps evaluation tasks and viewPj detail items", () => {
+    const tasks = mapEvaluationTasks(
+      [
+        {
+          dm: "3595927",
+          pjdm: "14342320",
+          kcmc: "国家安全教育",
+          teaxm: "吕庆建",
+          teabh: "2419038",
+          jxhjmc: "理论教学",
+          qsrq: "2025-09-22",
+          jkrq: "2025-09-27",
+          xnxqdm: "202501",
+          xnxqmc: "2025-2026-1",
+        },
+        {
+          dm: "3637200",
+          pjdm: null,
+          kcmc: "临床医学概论",
+          teaxm: "姚林林",
+          xnxqdm: "202502",
+          xnxqmc: "2025-2026-2",
+        },
+      ],
+      "qmpj"
+    )
+
+    expect(tasks[0]).toMatchObject({
+      wid: "14342320",
+      wjid: "14342320",
+      courseName: "国家安全教育",
+      teacherName: "吕庆建",
+      term: "2025-2026-1",
+      evalType: "qmpj",
+      evalTypeName: "期末评价",
+      status: "ended",
+    })
+    expect(tasks[1].wjid).toBeUndefined()
+    expect(tasks[1].status).toBe("unknown")
+
+    const detail = mapEvaluationViewDetail("14342320", [
+      { zbmc: "具有高尚的师德风范", dtjg: "88" },
+    ])
+    expect(detail.wjid).toBe("14342320")
+    expect(detail.questions).toHaveLength(1)
+    expect(detail.questions[0].options[0]).toMatchObject({
+      text: "88",
+      score: 88,
+      scoreRatio: 0.88,
+    })
+  })
+
+  it("wires up Batch 1 & 2 slices on createJnmcSchoolProvider", async () => {
+    const fetchWithJar = vi.fn(async (_jar: unknown, req: { url: string }) => {
+      if (req.url.includes("xskktzd!getDataList.action")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 1,
+              rows: [{ kcmc: "服装色彩搭配", kcbh: "WL1", xmmc: "智慧树" }],
+            }),
+        }
+      }
+      if (req.url.includes("xsgrkbcx!getDataList.action")) {
+        return { status: 200, headers: {}, text: async () => JSON.stringify({ total: 0, rows: [] }) }
+      }
+      if (req.url.includes("xskccjxx!getDataList.action")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 2,
+              rows: [
+                { kcmc: "课程A", zcj: "90", isactive: "1" },
+                { kcmc: "课程B", zcj: "80", isactive: "1" },
+              ],
+            }),
+        }
+      }
+      if (req.url.includes("xscxxfxx!getDataList.action")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 1,
+              rows: [{ xnxqmc: "2026-2027-1", xmlxmc: "创新创业实践学分", rdxf: "1.9", shztdm: "3", ztmc: "审核通过" }],
+            }),
+        }
+      }
+      if (req.url.includes("XsHdgl/getDateList")) {
+        return { status: 200, headers: {}, text: async () => JSON.stringify({ total: 0, rows: [] }) }
+      }
+      if (req.url.includes("teapj/pjDatas")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 1,
+              rows: [{ dm: "1", pjdm: null, kcmc: "课程A", teaxm: "张老师", xnxqdm: "202601" }],
+            }),
+        }
+      }
+      if (req.url.includes("teapj/viewPjData")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () => JSON.stringify([{ zbmc: "态度认真", dtjg: "95" }]),
+        }
+      }
+      if (req.url.includes("xsjxjhxx!getDataList1.action")) {
+        return { status: 200, headers: {}, text: async () => JSON.stringify({ total: 0, rows: [] }) }
+      }
+      return { status: 200, headers: {}, text: async () => "{}" }
+    })
+
+    const provider = createJnmcSchoolProvider({
+      http: {} as never,
+      storage: {} as never,
+      i18n: {} as never,
+      query: { invalidate: vi.fn() } as never,
+      session: {
+        createCookieJar: () => ({ getAllCookies: async () => [] }),
+        fetchWithJar,
+        setArtifact: vi.fn(),
+        getArtifact: vi.fn(),
+        getSnapshot: () => ({}),
+        clearCredential: vi.fn(),
+        setSessionExpired: vi.fn(),
+      } as never,
+    })
+
+    const unscheduled = await provider.slices.timetable!.getUnscheduledCourses!({ semester: "2026-2027-1" })
+    expect(unscheduled).toHaveLength(1)
+    expect(unscheduled[0].deliveryMode).toBe("online")
+
+    const stats = await provider.slices.grades!.getGradeStatistics!()
+    expect(stats.averageScore).toBe(85)
+    const dist = await provider.slices.grades!.getGradeDistribution!()
+    expect(dist.find((d) => d.levelCode === "90-100")?.count).toBe(1)
+
+    const summary = await provider.slices.credits!.getCreditSummary()
+    expect(summary.totalCredits).toBe(1.9)
+    const acts = await provider.slices.credits!.getCreditLibraryActivities({})
+    expect(acts.items).toEqual([])
+
+    const evalTypes = await provider.slices.evaluation!.getEvaluationTypes({ semester: "2026-2027-1" })
+    expect(evalTypes).toHaveLength(2)
+    expect(evalTypes[0].count).toBe(1)
+    const detail = await provider.slices.evaluation!.getEvaluationDetail({ groupNo: "14342320", evalType: "qmpj" })
+    expect(detail.questions).toHaveLength(1)
+    await expect(
+      provider.slices.evaluation!.submitEvaluation({ groupNo: "1", wjid: "1", evalType: "qmpj", answers: [] })
+    ).rejects.toThrow("未开放评教时段")
+
+    const recalc = await provider.slices.trainingPlan!.recalculateAcademicCompletion!()
+    expect(recalc.lastCalculatedAt).toBeTruthy()
   })
 })

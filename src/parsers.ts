@@ -2,7 +2,14 @@ import type {
   AcademicCompletion,
   AcademicWarning,
   Course,
+  CreditBatch,
+  CreditDeclaration,
+  CreditQueryOptions,
+  CreditRecord,
+  CreditSummary,
   CurrentWeek,
+  EvaluationDetail,
+  EvaluationTask,
   Exam,
   ExamStatus,
   GPAStats,
@@ -10,6 +17,7 @@ import type {
   GradeAnalyticsQueryOptions,
   GradeDistribution,
   GradeStatistics,
+  LibraryActivity,
   StudentInfo,
   TermCalendar,
   TrainingPlan,
@@ -1137,4 +1145,252 @@ export function computeGradeDistribution(
     levelName: b.levelName,
     count: b.count,
   }))
+}
+
+export interface JnmcCreditRow {
+  sbxfdm?: string
+  xnxqmc?: string
+  xmlxmc?: string
+  xmfl?: string
+  dmmc?: string
+  dj?: string
+  sqxf?: string | number
+  rdxf?: string | number
+  zcj?: string | number
+  xmsj?: string
+  ztmc?: string
+  shztdm?: string | number
+  xsbh?: string
+  xsxm?: string
+  yxmc?: string
+  zymc?: string
+}
+
+export interface JnmcSecondClassActivityRow {
+  hdmc?: string
+  mc?: string
+  title?: string
+  zbdw?: string
+  organizer?: string
+  hdlxmc?: string
+  category?: string
+  hdsj?: string
+  hdnr?: string
+  bz?: string
+}
+
+function getCreditItemName(row: JnmcCreditRow): string {
+  return row.dmmc?.trim() || row.xmlxmc?.trim() || row.xmfl?.trim() || "创新学分项目"
+}
+
+function filterCreditRows(
+  rows: readonly JnmcCreditRow[],
+  options?: CreditQueryOptions
+): JnmcCreditRow[] {
+  const batchId = options?.batchId?.trim()
+  const itemKeyword = options?.itemName?.trim().toLowerCase()
+  return rows.filter((row) => {
+    if (batchId && row.xnxqmc?.trim() !== batchId) return false
+    if (itemKeyword && !getCreditItemName(row).toLowerCase().includes(itemKeyword)) return false
+    return true
+  })
+}
+
+export function mapCreditBatches(rows: readonly JnmcCreditRow[]): CreditBatch[] {
+  const seen = new Set<string>()
+  const batches: CreditBatch[] = []
+  for (const row of rows) {
+    const term = row.xnxqmc?.trim()
+    if (!term || seen.has(term)) continue
+    seen.add(term)
+    batches.push({ batchId: term, name: term })
+  }
+  batches.sort((a, b) => b.batchId.localeCompare(a.batchId))
+  return batches
+}
+
+export function mapCreditDeclarations(
+  rows: readonly JnmcCreditRow[],
+  options?: CreditQueryOptions
+): CreditDeclaration[] {
+  return filterCreditRows(rows, options).map((row) => {
+    const score = parseNumericField(row.sqxf)
+    return {
+      itemName: getCreditItemName(row),
+      ...(row.xmlxmc?.trim() ? { categoryMajor: row.xmlxmc.trim() } : {}),
+      ...(row.xmfl?.trim() ? { categoryMinor: row.xmfl.trim() } : {}),
+      ...(row.dj?.trim() ? { awardLevel: row.dj.trim() } : {}),
+      ...(!Number.isNaN(score) ? { score } : {}),
+      ...(row.xnxqmc?.trim() ? { batch: row.xnxqmc.trim() } : {}),
+      ...(row.ztmc?.trim() ? { status: row.ztmc.trim() } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+export function mapCreditRecords(
+  rows: readonly JnmcCreditRow[],
+  options?: CreditQueryOptions
+): CreditRecord[] {
+  return filterCreditRows(rows, options).map((row) => {
+    const referenceScore = parseNumericField(row.sqxf)
+    const actualScore = parseNumericField(row.rdxf)
+    const grade =
+      row.zcj !== undefined && row.zcj !== null && String(row.zcj).trim() !== ""
+        ? String(row.zcj).trim()
+        : undefined
+    return {
+      itemName: getCreditItemName(row),
+      ...(row.xmsj?.trim() ? { year: row.xmsj.trim() } : {}),
+      ...(row.xmlxmc?.trim() ? { categoryMajor: row.xmlxmc.trim() } : {}),
+      ...(row.xmfl?.trim() ? { categoryMinor: row.xmfl.trim() } : {}),
+      ...(row.dj?.trim() ? { awardLevel: row.dj.trim() } : {}),
+      ...(!Number.isNaN(referenceScore) ? { referenceScore } : {}),
+      ...(!Number.isNaN(actualScore) ? { actualScore } : {}),
+      ...(grade ? { grade } : {}),
+      ...(row.xnxqmc?.trim() ? { batch: row.xnxqmc.trim() } : {}),
+      ...(row.ztmc?.trim() ? { status: row.ztmc.trim() } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+export function computeCreditSummary(rows: readonly JnmcCreditRow[]): CreditSummary {
+  let totalCredits = 0
+  for (const row of rows) {
+    const actual = parseNumericField(row.rdxf)
+    if (Number.isNaN(actual) || actual <= 0) continue
+    const statusCode = row.shztdm !== undefined && row.shztdm !== null ? String(row.shztdm).trim() : ""
+    const statusText = row.ztmc?.trim() ?? ""
+    const hasStatus = Boolean(statusCode || statusText)
+    const isApproved = !hasStatus || statusCode === "3" || statusText.includes("通过")
+    if (isApproved) {
+      totalCredits += actual
+    }
+  }
+
+  const first = rows[0]
+  return {
+    ...(first?.xsbh?.trim() ? { studentId: first.xsbh.trim() } : {}),
+    ...(first?.xsxm?.trim() ? { name: first.xsxm.trim() } : {}),
+    ...(first?.yxmc?.trim() ? { department: first.yxmc.trim() } : {}),
+    ...(first?.zymc?.trim() ? { major: first.zymc.trim() } : {}),
+    totalCredits: roundTo(totalCredits, 2),
+  }
+}
+
+export function mapSecondClassActivities(
+  rows: readonly JnmcSecondClassActivityRow[]
+): LibraryActivity[] {
+  return rows.map((row) => {
+    const name = row.hdmc?.trim() || row.mc?.trim() || row.title?.trim() || "第二课堂活动"
+    const organizer = row.zbdw?.trim() || row.organizer?.trim()
+    const category = row.hdlxmc?.trim() || row.category?.trim()
+    const detail = [row.hdsj?.trim(), row.hdnr?.trim(), row.bz?.trim()].filter(Boolean).join(" · ")
+    return {
+      name,
+      ...(organizer ? { organizer } : {}),
+      ...(category ? { category } : {}),
+      ...(detail ? { detail } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+export type JnmcEvaluationTypeCode = "qzpj" | "qmpj"
+
+export const JNMC_EVALUATION_TYPE_NAMES: Record<JnmcEvaluationTypeCode, string> = {
+  qzpj: "期中评价",
+  qmpj: "期末评价",
+}
+
+export interface JnmcEvaluationRow {
+  dm?: string
+  dgksdm?: string
+  kcrwdm?: string
+  kcmc?: string
+  teaxm?: string
+  teabh?: string
+  teadm?: string
+  jxhjdm?: string
+  jxhjmc?: string
+  qsrq?: string
+  jkrq?: string
+  pjdm?: string | null
+  xnxqdm?: string
+  xnxqmc?: string
+  xsdm?: string
+}
+
+export interface JnmcEvaluationViewItem {
+  zbmc?: string
+  dtjg?: string
+}
+
+export function mapEvaluationTasks(
+  rows: readonly JnmcEvaluationRow[],
+  evalType: JnmcEvaluationTypeCode
+): EvaluationTask[] {
+  const evalTypeName = JNMC_EVALUATION_TYPE_NAMES[evalType]
+  return rows.map((row, index) => {
+    const pjdm = row.pjdm?.trim() || undefined
+    const dm = row.dm?.trim() || undefined
+    const courseName = row.kcmc?.trim() || undefined
+    const teacherName = row.teaxm?.trim() || undefined
+    const name = [courseName, teacherName].filter(Boolean).join(" · ") || "未命名评教"
+    const teacherId = row.teadm?.trim() || row.teabh?.trim() || undefined
+    const term = row.xnxqdm?.trim()
+      ? formatSemesterDisplay(row.xnxqdm)
+      : row.xnxqmc?.trim() || undefined
+
+    return {
+      wid: pjdm || dm || `${evalType}-${index + 1}`,
+      ...(pjdm ? { wjid: pjdm } : {}),
+      name,
+      ...(courseName ? { courseName } : {}),
+      ...(teacherName ? { teacherName } : {}),
+      ...(teacherId ? { teacherId } : {}),
+      ...(term ? { term } : {}),
+      ...(row.xnxqmc?.trim() ? { termName: row.xnxqmc.trim() } : {}),
+      evalType,
+      evalTypeName,
+      ...(row.jxhjmc?.trim() ? { categoryName: row.jxhjmc.trim() } : {}),
+      ...(row.qsrq?.trim() ? { startTime: row.qsrq.trim() } : {}),
+      ...(row.jkrq?.trim() ? { endTime: row.jkrq.trim() } : {}),
+      status: pjdm ? "ended" : "unknown",
+      sequence: index + 1,
+      ...((pjdm || dm) ? { groupNo: pjdm || dm } : {}),
+      ...(dm ? { providerTaskId: dm } : {}),
+    }
+  })
+}
+
+export function mapEvaluationViewDetail(
+  wjid: string,
+  items: readonly JnmcEvaluationViewItem[]
+): EvaluationDetail {
+  return {
+    wjid,
+    questions: items.map((item, index) => {
+      const answerText = item.dtjg?.trim() || ""
+      const parsedScore = Number.parseFloat(answerText)
+      const score = Number.isNaN(parsedScore) ? 0 : parsedScore
+      return {
+        tmid: String(index + 1),
+        wjid,
+        text: item.zbmc?.trim() || "",
+        questionType: "single",
+        maxScore: 100,
+        order: index + 1,
+        options: [
+          {
+            wid: `${index + 1}-1`,
+            text: answerText,
+            score,
+            scoreRatio: score / 100,
+          },
+        ],
+      }
+    }),
+  }
 }
