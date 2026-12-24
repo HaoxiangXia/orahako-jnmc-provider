@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from "vitest"
 import CryptoJS from "crypto-js"
-import { normalizeSemesterCode } from "../src/config"
+import { JNMC_GPA_SCALE, JNMC_GRADE_SCALE, normalizeSemesterCode } from "../src/config"
 import { encryptJnmcPassword } from "../src/crypto"
 import { createJnmcSchoolProvider } from "../src/jnmc-provider"
 import {
   computeAcademicCompletion,
+  computeGradeDistribution,
+  computeGradeStatistics,
   mapAcademicWarningRows,
   mapExamRows,
   mapGradeRows,
   mapScheduleRows,
   mapTrainingPlanRows,
+  mapUnscheduledCourseTasks,
   parseInnovationCreditsFromAuditHtml,
   parseSectionRange,
   parseStudentInfoHtml,
@@ -663,5 +666,134 @@ describe("auth slice eager captcha contract", () => {
     const refreshed = await auth.refreshCaptcha?.()
     expect(refreshed).toMatch(/^data:image\/jpeg;base64,/)
     expect(fetchWithJar).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("Batch 1 parsers", () => {
+  it("maps unscheduled course tasks and distinguishes online vs in_person", () => {
+    const courses = mapUnscheduledCourseTasks(
+      [
+        {
+          kcmc: "心理统计学",
+          kcbh: "JS020",
+          teaxm: "李文福",
+          xf: "4",
+          kcdlmc: "专业课",
+          xdfsmc: "必修",
+        },
+        {
+          kcmc: "服装色彩搭配",
+          kcbh: "WL20182309Z",
+          teaxm: "",
+          xf: "1",
+          kcdlmc: "通识课",
+          kcflmc: "人文科学类",
+          xdfsmc: "选修",
+          xmmc: "智慧树",
+          jxbmc: "教学班1",
+          kcrwdm: "1202358",
+        },
+        {
+          kcmc: "大学生职业发展与就业指导",
+          kcbh: "XS002",
+          teaxm: "强景",
+          xf: "1",
+          kcdlmc: "公共课",
+          xdfsmc: "必修",
+          xmmc: "",
+        },
+      ],
+      [
+        {
+          kcmc: "心理统计学",
+          kcbh: "JS020",
+          xq: "4",
+          jcdm: "0607",
+          zc: "16",
+        },
+      ]
+    )
+
+    expect(courses).toHaveLength(2)
+    expect(courses[0]).toMatchObject({
+      name: "服装色彩搭配",
+      code: "WL20182309Z",
+      weekDay: 0,
+      startSection: 0,
+      endSection: 0,
+      credit: "1",
+      courseType: "通识课",
+      deliveryMode: "online",
+      note: "智慧树 · 人文科学类 · 选修",
+    })
+    expect(courses[1]).toMatchObject({
+      name: "大学生职业发展与就业指导",
+      teacher: "强景",
+      deliveryMode: "in_person",
+    })
+
+    const filtered = mapUnscheduledCourseTasks(
+      [
+        { kcmc: "服装色彩搭配", kcbh: "WL1", kcdlmc: "通识课", xdfsmc: "选修" },
+        { kcmc: "职业发展", kcbh: "XS002", kcdlmc: "公共课", xdfsmc: "必修" },
+      ],
+      [],
+      "通识"
+    )
+    expect(filtered.map((c) => c.name)).toEqual(["服装色彩搭配"])
+  })
+
+  it("computes grade statistics, distribution, and JNMC scales", () => {
+    const grades = [
+      { courseName: "A", courseCode: "C1", semester: "2025-2026-1", numericScore: 94, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "B", courseCode: "C2", semester: "2025-2026-1", numericScore: 83, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "C", courseCode: "C3", semester: "2025-2026-1", numericScore: 74, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "D", courseCode: "C4", semester: "2025-2026-1", numericScore: 62, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "E", courseCode: "C5", semester: "2025-2026-1", numericScore: 45, isMajor: false, isPass: false, isValid: true, isDegreeCourse: false },
+      { courseName: "OtherTerm", courseCode: "C7", semester: "2025-2026-2", numericScore: 100, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "Ignored", courseCode: "C6", semester: "2025-2026-1", numericScore: 10, isMajor: false, isPass: false, isValid: false, isDegreeCourse: false },
+    ]
+
+    expect(computeGradeStatistics(grades, { semester: "2025-2026-1" })).toEqual({
+      scope: "semester",
+      semester: "2025-2026-1",
+      highestScore: 94,
+      lowestScore: 45,
+      averageScore: 71.6,
+    })
+
+    expect(computeGradeStatistics(grades, { semester: "202501" })).toEqual({
+      scope: "semester",
+      semester: "202501",
+      highestScore: 94,
+      lowestScore: 45,
+      averageScore: 71.6,
+    })
+
+    expect(computeGradeDistribution(grades, { semester: "2025-2026-1" }).map((d) => [d.levelCode, d.count])).toEqual([
+      ["90-100", 1],
+      ["80-89", 1],
+      ["70-79", 1],
+      ["60-69", 1],
+      ["0-59", 1],
+    ])
+
+    expect(computeGradeDistribution(grades).map((d) => [d.levelCode, d.count])).toEqual([
+      ["90-100", 2],
+      ["80-89", 1],
+      ["70-79", 1],
+      ["60-69", 1],
+      ["0-59", 1],
+    ])
+
+    expect(JNMC_GPA_SCALE.max).toBe(5.0)
+    for (const score of [95, 90, 85, 80, 75, 70, 65, 60, 59]) {
+      const gpa = score >= 60 ? (score - 50) / 10 : 0
+      const band = JNMC_GPA_SCALE.bands.find((b) => gpa >= b.min)
+      expect(JNMC_GRADE_SCALE.letterOfScore(score)).toBe(band?.letter)
+    }
+    expect(JNMC_GRADE_SCALE.letterOfGradeLevel("优秀")).toBe("A")
+    expect(JNMC_GRADE_SCALE.letterOfGradeLevel("及格")).toBe("C")
+    expect(JNMC_GRADE_SCALE.letterOfGradeLevel("不及格")).toBe("F")
   })
 })

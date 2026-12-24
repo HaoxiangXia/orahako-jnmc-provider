@@ -7,11 +7,14 @@ import type {
   ExamStatus,
   GPAStats,
   Grade,
+  GradeAnalyticsQueryOptions,
+  GradeDistribution,
+  GradeStatistics,
   StudentInfo,
   TermCalendar,
   TrainingPlan,
 } from "@orahako/academic-sdk"
-import { formatSemesterDisplay, JNMC_SCHEDULE_RULES } from "./config"
+import { formatSemesterDisplay, JNMC_SCHEDULE_RULES, normalizeSemesterCode } from "./config"
 
 export interface JnmcScheduleRow {
   kcmc?: string
@@ -970,5 +973,168 @@ export function mapAcademicWarningRows(
     warningLevel: row.shztmc?.trim() || "未申请",
     ...(row.yjxx?.trim() ? { description: row.yjxx.trim() } : {}),
     ...(row.xnxqmc?.trim() ? { term: row.xnxqmc.trim() } : {}),
+  }))
+}
+
+export interface JnmcCourseTaskRow {
+  kcmc?: string
+  kcbh?: string
+  teaxm?: string
+  xf?: string | number
+  jhxs?: string | number
+  kkxs?: string | number
+  kcdlmc?: string
+  kcflmc?: string
+  xdfsmc?: string
+  xzfsmc?: string
+  xmmc?: string
+  jxbmc?: string
+  jxbdm?: string
+  kcrwdm?: string
+  xid?: string
+}
+
+const ONLINE_PLATFORM_RE = /智慧树|超星|慕课|尔雅|网课|在线|学堂在线|MOOC/i
+
+export function mapUnscheduledCourseTasks(
+  taskRows: readonly JnmcCourseTaskRow[],
+  scheduledRows: readonly JnmcScheduleRow[],
+  courseCategory?: string
+): Course[] {
+  const scheduledNames = new Set(
+    scheduledRows.map((r) => r.kcmc?.trim()).filter((v): v is string => Boolean(v))
+  )
+  const scheduledCodes = new Set(
+    scheduledRows.map((r) => r.kcbh?.trim()).filter((v): v is string => Boolean(v))
+  )
+  const categoryFilter = courseCategory?.trim().toLowerCase() ?? ""
+
+  const result: Course[] = []
+  for (const row of taskRows) {
+    const name = row.kcmc?.trim()
+    if (!name) continue
+    const code = row.kcbh?.trim()
+    if (scheduledNames.has(name) || (code && scheduledCodes.has(code))) {
+      continue
+    }
+
+    if (categoryFilter) {
+      const matchesCategory = [row.kcdlmc, row.kcflmc, row.xdfsmc].some((v) =>
+        v?.trim().toLowerCase().includes(categoryFilter)
+      )
+      if (!matchesCategory) continue
+    }
+
+    const isOnline =
+      Boolean(code && code.toUpperCase().startsWith("WL")) ||
+      ONLINE_PLATFORM_RE.test(row.xmmc ?? "")
+    const courseType = row.kcdlmc?.trim() || row.xdfsmc?.trim()
+    const noteParts = uniqueNonEmpty([row.xmmc, row.kcflmc, row.xdfsmc])
+    const scheduleId = row.kcrwdm?.trim() || row.xid?.trim()
+    const credit =
+      row.xf !== undefined && row.xf !== null && String(row.xf).trim() !== ""
+        ? String(row.xf).trim()
+        : undefined
+
+    result.push({
+      name,
+      ...(code ? { code } : {}),
+      ...(row.teaxm?.trim() ? { teacher: row.teaxm.trim() } : {}),
+      weekDay: 0,
+      startSection: 0,
+      endSection: 0,
+      ...(credit ? { credit } : {}),
+      ...(courseType ? { courseType } : {}),
+      ...(row.jxbmc?.trim() ? { classId: row.jxbmc.trim() } : {}),
+      ...(scheduleId ? { scheduleId } : {}),
+      deliveryMode: isOnline ? "online" : "in_person",
+      ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    })
+  }
+  return result
+}
+
+function filterGradesForAnalytics(
+  grades: readonly Grade[],
+  options?: GradeAnalyticsQueryOptions
+): number[] {
+  const semesterCode = normalizeSemesterCode(options?.semester)
+  const courseCode = options?.courseCode?.trim()
+  const scores: number[] = []
+  for (const g of grades) {
+    if (!g.isValid) continue
+    if (semesterCode && normalizeSemesterCode(g.semester) !== semesterCode) continue
+    if (courseCode && g.courseCode?.trim() !== courseCode) continue
+    if (typeof g.numericScore === "number" && !Number.isNaN(g.numericScore)) {
+      scores.push(g.numericScore)
+    }
+  }
+  return scores
+}
+
+export function computeGradeStatistics(
+  grades: readonly Grade[],
+  options?: GradeAnalyticsQueryOptions
+): GradeStatistics {
+  const scores = filterGradesForAnalytics(grades, options)
+  const scope = options?.semester ? "semester" : "all"
+
+  if (scores.length === 0) {
+    return {
+      scope,
+      ...(options?.semester ? { semester: options.semester } : {}),
+      ...(options?.courseCode ? { courseCode: options.courseCode } : {}),
+      highestScore: 0,
+      lowestScore: 0,
+      averageScore: 0,
+    }
+  }
+
+  let highest = scores[0]
+  let lowest = scores[0]
+  let sum = 0
+  for (const s of scores) {
+    if (s > highest) highest = s
+    if (s < lowest) lowest = s
+    sum += s
+  }
+
+  return {
+    scope,
+    ...(options?.semester ? { semester: options.semester } : {}),
+    ...(options?.courseCode ? { courseCode: options.courseCode } : {}),
+    highestScore: roundTo(highest, 2),
+    lowestScore: roundTo(lowest, 2),
+    averageScore: roundTo(sum / scores.length, 2),
+  }
+}
+
+export function computeGradeDistribution(
+  grades: readonly Grade[],
+  options?: GradeAnalyticsQueryOptions
+): GradeDistribution[] {
+  const scores = filterGradesForAnalytics(grades, options)
+  const scope = options?.semester ? "semester" : "all"
+  const bands = [
+    { levelCode: "90-100", levelName: "优秀", min: 90, max: Number.POSITIVE_INFINITY, count: 0 },
+    { levelCode: "80-89", levelName: "良好", min: 80, max: 90, count: 0 },
+    { levelCode: "70-79", levelName: "中等", min: 70, max: 80, count: 0 },
+    { levelCode: "60-69", levelName: "及格", min: 60, max: 70, count: 0 },
+    { levelCode: "0-59", levelName: "不及格", min: Number.NEGATIVE_INFINITY, max: 60, count: 0 },
+  ]
+
+  for (const score of scores) {
+    const band = bands.find((b) => score >= b.min && score < b.max)
+    if (band) band.count += 1
+  }
+
+  return bands.map((b) => ({
+    scope,
+    ...(options?.semester ? { semester: options.semester } : {}),
+    ...(options?.courseCode ? { courseCode: options.courseCode } : {}),
+    levelCode: b.levelCode,
+    levelName: b.levelName,
+    count: b.count,
   }))
 }

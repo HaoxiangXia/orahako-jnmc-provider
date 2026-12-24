@@ -1,4 +1,10 @@
-import type { AcademicScheduleRules, ClassPeriod } from "@orahako/academic-sdk"
+import type {
+  AcademicScheduleRules,
+  ClassPeriod,
+  GradeLetter,
+  ProviderGPAScale,
+  ProviderGradeScale,
+} from "@orahako/academic-sdk"
 
 export const JNMC_PLUGIN_ID = "jnmc.provider"
 export const JNMC_SCHOOL_ID = "jnmc"
@@ -21,7 +27,71 @@ export const JNMC_ENDPOINTS = {
   trainingPlanAuditPage: `${JNMC_BASE_URL}/xsjxjhxx!xsxxjhMain.action`,
   trainingPlanCourses: `${JNMC_BASE_URL}/xsjxjhxx!getDataList.action`,
   academicWarningsList: `${JNMC_BASE_URL}/xsyjxx!getDataList.action`,
+  courseTasksList: `${JNMC_BASE_URL}/xskktzd!getDataList.action`,
 } as const
+
+export const JNMC_GPA_SCALE: ProviderGPAScale = {
+  max: 5.0,
+  bands: [
+    { min: 4.5, letter: "A+" },
+    { min: 4.0, letter: "A" },
+    { min: 3.5, letter: "A-" },
+    { min: 3.0, letter: "B+" },
+    { min: 2.5, letter: "B" },
+    { min: 2.0, letter: "B-" },
+    { min: 1.5, letter: "C+" },
+    { min: 1.0, letter: "C" },
+    { min: 0, letter: "F" },
+  ],
+}
+
+const VALID_GRADE_LETTERS = new Set<GradeLetter>([
+  "A+",
+  "A",
+  "A-",
+  "B+",
+  "B",
+  "B-",
+  "C+",
+  "C",
+  "C-",
+  "D+",
+  "D",
+  "F",
+  "F-",
+])
+
+export const JNMC_GRADE_SCALE: ProviderGradeScale = {
+  letterOfScore(score: number): GradeLetter {
+    if (score >= 95) return "A+"
+    if (score >= 90) return "A"
+    if (score >= 85) return "A-"
+    if (score >= 80) return "B+"
+    if (score >= 75) return "B"
+    if (score >= 70) return "B-"
+    if (score >= 65) return "C+"
+    if (score >= 60) return "C"
+    return "F"
+  },
+  letterOfGradeLevel(gradeLevel?: string): GradeLetter | undefined {
+    const trimmed = gradeLevel?.trim()
+    if (!trimmed) return undefined
+    const upper = trimmed.toUpperCase()
+    if (VALID_GRADE_LETTERS.has(upper as GradeLetter)) {
+      return upper as GradeLetter
+    }
+    if (trimmed.includes("不及格") || trimmed.includes("不合格") || trimmed.includes("不通过") || trimmed.includes("缺考") || trimmed.includes("作弊")) {
+      return "F"
+    }
+    if (trimmed.includes("优")) return "A"
+    if (trimmed.includes("良")) return "B+"
+    if (trimmed.includes("中")) return "C+"
+    if (trimmed.includes("及格") || trimmed.includes("合格") || trimmed.includes("通过")) {
+      return "C"
+    }
+    return undefined
+  },
+}
 
 export const JNMC_SCHEDULE_RULES: AcademicScheduleRules = {
   timeZone: "Asia/Shanghai",

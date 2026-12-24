@@ -14,7 +14,10 @@ import {
   type ExamQueryOptions,
   type GPAStats,
   type Grade,
+  type GradeAnalyticsQueryOptions,
+  type GradeDistribution,
   type GradeQueryOptions,
+  type GradeStatistics,
   type LoginStep1Input,
   type LoginStep1Result,
   type PageQueryOptions,
@@ -27,6 +30,7 @@ import {
   type TermCalendar,
   type TermCalendarQueryOptions,
   type TrainingPlan,
+  type UnscheduledCourseQueryOptions,
 } from "@orahako/academic-sdk"
 import {
   type CookieJar,
@@ -41,6 +45,8 @@ import {
   JNMC_BASE_URL,
   JNMC_CLASS_PERIODS,
   JNMC_ENDPOINTS,
+  JNMC_GPA_SCALE,
+  JNMC_GRADE_SCALE,
   JNMC_SCHEDULE_RULES,
   JNMC_SCHOOL_ID,
   JNMC_SCHOOL_NAME,
@@ -51,17 +57,21 @@ import {
   buildCurrentWeekFromCalendar,
   computeAcademicCompletion,
   computeGpaStats,
+  computeGradeDistribution,
+  computeGradeStatistics,
   getShanghaiTodayYmd,
   mapAcademicWarningRows,
   mapExamRows,
   mapGradeRows,
   mapScheduleRows,
   mapTrainingPlanRows,
+  mapUnscheduledCourseTasks,
   parseSchedulePageMeta,
   parseStudentInfoHtml,
   parseWeekCalendarDates,
   selectPrimaryPersonalPlan,
   type JnmcAcademicWarningRow,
+  type JnmcCourseTaskRow,
   type JnmcExamRow,
   type JnmcGradeRow,
   type JnmcPersonalPlanRow,
@@ -335,6 +345,27 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
     return mapGradeRows(rows)
   }
 
+  async function getAcademicCompletion(): Promise<AcademicCompletion> {
+    const { plan, rows } = await fetchPrimaryTrainingPlanContext()
+    let auditHtml: string | undefined
+    if (plan?.jxjhdm) {
+      const url = `${JNMC_ENDPOINTS.trainingPlanAuditPage}?jxjhdm=${encodeURIComponent(plan.jxjhdm)}&jhlxdm=${encodeURIComponent(plan.jhlxdm ?? "01")}&jhfxdm=${encodeURIComponent(plan.jhfxdm ?? "")}`
+      try {
+        const res = await requestWithJar(url, { method: "GET" })
+        const html = await res.text()
+        if (!isLoginPageHtml(html)) {
+          auditHtml = html
+        }
+      } catch {
+        // ignore optional innovation credits html failure
+      }
+    }
+    return {
+      ...computeAcademicCompletion(plan, rows, auditHtml),
+      lastCalculatedAt: new Date().toISOString(),
+    }
+  }
+
   async function prepareLogin(): Promise<void> {
     if (inFlightCaptcha) return inFlightCaptcha
     inFlightCaptcha = (async () => {
@@ -532,6 +563,21 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
           })
           return mapScheduleRows(rows, options?.week)
         },
+        async getUnscheduledCourses(options?: UnscheduledCourseQueryOptions): Promise<Course[]> {
+          const semester = normalizeSemesterCode(options?.semester) || getDefaultSemesterCode()
+          const [taskRows, scheduleRows] = await Promise.all([
+            fetchAllJsonDatagrid<JnmcCourseTaskRow>(JNMC_ENDPOINTS.courseTasksList, {
+              xnxqdm: semester,
+            }),
+            fetchAllJsonDatagrid<JnmcScheduleRow>(JNMC_ENDPOINTS.scheduleList, {
+              xnxqdm: semester,
+              zc: "",
+              sort: "zc,xq,jcdm",
+              order: "asc",
+            }),
+          ])
+          return mapUnscheduledCourseTasks(taskRows, scheduleRows, options?.courseCategory)
+        },
         async getClassPeriods(): Promise<ClassPeriod[]> {
           return JNMC_CLASS_PERIODS.map((period) => ({ ...period }))
         },
@@ -543,10 +589,30 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
         },
       },
       grades: {
+        gradeScale: JNMC_GRADE_SCALE,
+        gpaScale: JNMC_GPA_SCALE,
         getGrades,
         async getGPAStats(): Promise<GPAStats> {
           const allGrades = await getGrades({ pageNumber: 1, pageSize: 1000 })
           return computeGpaStats(allGrades)
+        },
+        async getGradeStatistics(options?: GradeAnalyticsQueryOptions): Promise<GradeStatistics> {
+          const grades = await getGrades({
+            semester: options?.semester,
+            pageNumber: 1,
+            pageSize: 1000,
+          })
+          return computeGradeStatistics(grades, options)
+        },
+        async getGradeDistribution(
+          options?: GradeAnalyticsQueryOptions
+        ): Promise<GradeDistribution[]> {
+          const grades = await getGrades({
+            semester: options?.semester,
+            pageNumber: 1,
+            pageSize: 1000,
+          })
+          return computeGradeDistribution(grades, options)
         },
       },
       exams: {
@@ -580,23 +646,8 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
           const { rows } = await fetchPrimaryTrainingPlanContext()
           return mapTrainingPlanRows(rows)
         },
-        async getAcademicCompletion(): Promise<AcademicCompletion> {
-          const { plan, rows } = await fetchPrimaryTrainingPlanContext()
-          let auditHtml: string | undefined
-          if (plan?.jxjhdm) {
-            const url = `${JNMC_ENDPOINTS.trainingPlanAuditPage}?jxjhdm=${encodeURIComponent(plan.jxjhdm)}&jhlxdm=${encodeURIComponent(plan.jhlxdm ?? "01")}&jhfxdm=${encodeURIComponent(plan.jhfxdm ?? "")}`
-            try {
-              const res = await requestWithJar(url, { method: "GET" })
-              const html = await res.text()
-              if (!isLoginPageHtml(html)) {
-                auditHtml = html
-              }
-            } catch {
-              // ignore optional innovation credits html failure
-            }
-          }
-          return computeAcademicCompletion(plan, rows, auditHtml)
-        },
+        getAcademicCompletion,
+        recalculateAcademicCompletion: () => getAcademicCompletion(),
         async getAcademicWarnings(): Promise<AcademicWarning[]> {
           const rows = await fetchAllJsonDatagrid<JnmcAcademicWarningRow>(
             JNMC_ENDPOINTS.academicWarningsList,
