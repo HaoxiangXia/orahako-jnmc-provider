@@ -1018,3 +1018,60 @@ describe("Batch 1 & 2 parsers and slices", () => {
     expect(recalc.lastCalculatedAt).toBeTruthy()
   })
 })
+
+describe("session initialization", () => {
+  it("prefers persisted cookie artifact over older snapshot credential", async () => {
+    const createCookieJar = vi.fn(() => ({ getAllCookies: async () => [] }))
+    const provider = createJnmcSchoolProvider({
+      http: {} as never,
+      storage: {} as never,
+      i18n: {} as never,
+      query: { invalidate: vi.fn() } as never,
+      session: {
+        createCookieJar,
+        fetchWithJar: vi.fn(),
+        setArtifact: vi.fn(),
+        getArtifact: vi.fn(() => '[{"name":"JSESSIONID","value":"fresh"}]'),
+        getSnapshot: () => ({
+          isAuthenticated: true,
+          username: "202505030122",
+          credential: '[{"name":"JSESSIONID","value":"stale"}]',
+        }),
+        clearCredential: vi.fn(),
+        setSessionExpired: vi.fn(),
+      } as never,
+    })
+
+    await provider.initialize()
+    expect(createCookieJar).toHaveBeenLastCalledWith('[{"name":"JSESSIONID","value":"fresh"}]')
+    expect(provider.slices.auth?.isAuthenticated()).toBe(true)
+  })
+
+  it("falls back to snapshot credential when cookie artifact is missing or empty", async () => {
+    for (const artifact of [null, "[]"]) {
+      const createCookieJar = vi.fn(() => ({ getAllCookies: async () => [] }))
+      const provider = createJnmcSchoolProvider({
+        http: {} as never,
+        storage: {} as never,
+        i18n: {} as never,
+        query: { invalidate: vi.fn() } as never,
+        session: {
+          createCookieJar,
+          fetchWithJar: vi.fn(),
+          setArtifact: vi.fn(),
+          getArtifact: vi.fn(() => artifact),
+          getSnapshot: () => ({
+            isAuthenticated: true,
+            username: "202505030122",
+            credential: '[{"name":"JSESSIONID","value":"login"}]',
+          }),
+          clearCredential: vi.fn(),
+          setSessionExpired: vi.fn(),
+        } as never,
+      })
+
+      await provider.initialize()
+      expect(createCookieJar).toHaveBeenLastCalledWith('[{"name":"JSESSIONID","value":"login"}]')
+    }
+  })
+})

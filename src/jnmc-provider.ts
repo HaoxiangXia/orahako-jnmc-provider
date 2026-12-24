@@ -542,8 +542,9 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
       if (snap.username) {
         currentUsername = snap.username
       }
+      const artifactCookies = deps.session.getArtifact(COOKIE_ARTIFACT_KEY, JNMC_SCHOOL_ID)
       const restored =
-        snap.credential ?? deps.session.getArtifact(COOKIE_ARTIFACT_KEY, JNMC_SCHOOL_ID)
+        artifactCookies && artifactCookies !== "[]" ? artifactCookies : snap.credential
       if (restored) {
         try {
           jar = deps.session.createCookieJar(restored)
