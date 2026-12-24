@@ -1,15 +1,24 @@
 import { describe, expect, it, vi } from "vitest"
 import CryptoJS from "crypto-js"
-import { normalizeSemesterCode } from "../src/config"
+import { JNMC_GPA_SCALE, JNMC_GRADE_SCALE, normalizeSemesterCode } from "../src/config"
 import { encryptJnmcPassword } from "../src/crypto"
 import { createJnmcSchoolProvider } from "../src/jnmc-provider"
 import {
   computeAcademicCompletion,
+  computeCreditSummary,
+  computeGradeDistribution,
+  computeGradeStatistics,
   mapAcademicWarningRows,
+  mapCreditBatches,
+  mapCreditDeclarations,
+  mapCreditRecords,
+  mapEvaluationTasks,
+  mapEvaluationViewDetail,
   mapExamRows,
   mapGradeRows,
   mapScheduleRows,
   mapTrainingPlanRows,
+  mapUnscheduledCourseTasks,
   parseInnovationCreditsFromAuditHtml,
   parseSectionRange,
   parseStudentInfoHtml,
@@ -73,6 +82,227 @@ describe("parsers", () => {
       classroom: "太白湖教学楼201",
       weekList: [1, 2, 3, 4, 5, 6, 7, 8],
     })
+  })
+
+  it("merges same-time split-group rows with group annotations in note", () => {
+    const courses = mapScheduleRows([
+      {
+        dgksdm: "3371996",
+        flfzmc: "分组1",
+        kcbh: "JS020",
+        kcmc: "心理统计学",
+        teaxms: "张傲雪",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+        sknrjj: "两因素重复测量设计的方差分析",
+      },
+      {
+        dgksdm: "3371997",
+        flfzmc: "分组2",
+        kcbh: "JS020",
+        kcmc: "心理统计学",
+        teaxms: "李妮娜",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+        sknrjj: "两因素重复测量设计的方差分析",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      name: "心理统计学",
+      code: "JS020",
+      teacher: "张傲雪 / 李妮娜",
+      classroom: "心理测量室314/316",
+      weekDay: 4,
+      startSection: 6,
+      endSection: 7,
+      classId: "25级心理本-1[1-26]",
+      classType: "实验教学",
+      note: "分组1: 张傲雪 / 分组2: 李妮娜 · 两因素重复测量设计的方差分析",
+    })
+    expect(courses[0].raw?.mergedRows).toHaveLength(2)
+  })
+
+  it("merges same-time split-group rows with different classrooms and includes room in group note", () => {
+    const courses = mapScheduleRows([
+      {
+        dgksdm: "1",
+        flfzmc: "分组1",
+        kcmc: "心理统计学",
+        teaxms: "张傲雪",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314",
+        jxhjmc: "实验教学",
+      },
+      {
+        dgksdm: "2",
+        flfzmc: "分组2",
+        kcmc: "心理统计学",
+        teaxms: "李妮娜",
+        zc: "16",
+        xq: "4",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室316",
+        jxhjmc: "实验教学",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      teacher: "张傲雪 / 李妮娜",
+      classroom: "心理测量室314 / 心理测量室316",
+      note: "分组1: 张傲雪 (心理测量室314) / 分组2: 李妮娜 (心理测量室316)",
+    })
+    expect(courses[0].raw?.mergedRows).toHaveLength(2)
+  })
+
+  it("keeps group label without repeating teacher for single grouped row", () => {
+    const courses = mapScheduleRows([
+      {
+        flfzmc: "分组1",
+        kcmc: "心理统计学",
+        teaxms: "李文福",
+        zc: "10",
+        xq: "2",
+        jcdm: "0607",
+        jxbmc: "25级心理本-1[1-26]",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+        sknrjj: "平均数的显著性检验",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      teacher: "李文福",
+      note: "分组1 · 平均数的显著性检验",
+    })
+    expect(courses[0].raw?.mergedRows).toBeUndefined()
+  })
+
+  it("preserves different courses scheduled at the same time", () => {
+    const courses = mapScheduleRows([
+      {
+        kcmc: "生理学",
+        teaxms: "王培香",
+        zc: "14",
+        xq: "4",
+        jcdm: "0607",
+        jxcdmc: "214教室",
+        jxhjmc: "理论教学",
+      },
+      {
+        kcmc: "心理统计学",
+        teaxms: "李妮娜",
+        zc: "14",
+        xq: "4",
+        jcdm: "0607",
+        jxcdmc: "心理测量室314/316",
+        jxhjmc: "实验教学",
+      },
+    ])
+
+    expect(courses).toHaveLength(2)
+    expect(courses.map((c) => c.name)).toEqual(["生理学", "心理统计学"])
+  })
+
+  it("merges consecutive single-section rows even when out of order", () => {
+    const courses = mapScheduleRows([
+      {
+        dgksdm: "3404006",
+        kcbh: "WY001A3",
+        kcmc: "大学英语3",
+        teaxms: "崔运君",
+        zc: "16",
+        xq: "4",
+        jcdm: "09",
+        jxbmc: "25级心理本-1",
+        jxcdmc: "301",
+        jxhjmc: "实验教学",
+        sknrjj: "大学英语3",
+      },
+      {
+        dgksdm: "3404005",
+        kcbh: "WY001A3",
+        kcmc: "大学英语3",
+        teaxms: "崔运君",
+        zc: "16",
+        xq: "4",
+        jcdm: "08",
+        jxbmc: "25级心理本-1",
+        jxcdmc: "301",
+        jxhjmc: "实验教学",
+        sknrjj: "大学英语3",
+      },
+    ])
+
+    expect(courses).toHaveLength(1)
+    expect(courses[0]).toMatchObject({
+      name: "大学英语3",
+      teacher: "崔运君",
+      weekDay: 4,
+      startSection: 8,
+      endSection: 9,
+    })
+    expect(courses[0].raw?.mergedRows).toHaveLength(2)
+  })
+
+  it("does not merge consecutive sections across lunch or dinner breaks", () => {
+    const courses = mapScheduleRows([
+      {
+        kcmc: "生理学",
+        teaxms: "张老师",
+        zc: "10",
+        xq: "1",
+        jcdm: "0405",
+        jxcdmc: "214教室",
+      },
+      {
+        kcmc: "生理学",
+        teaxms: "张老师",
+        zc: "10",
+        xq: "1",
+        jcdm: "0607",
+        jxcdmc: "214教室",
+      },
+      {
+        kcmc: "大学英语3",
+        teaxms: "李老师",
+        zc: "10",
+        xq: "2",
+        jcdm: "0910",
+        jxcdmc: "301",
+      },
+      {
+        kcmc: "大学英语3",
+        teaxms: "李老师",
+        zc: "10",
+        xq: "2",
+        jcdm: "1112",
+        jxcdmc: "301",
+      },
+    ])
+
+    expect(courses).toHaveLength(4)
+    expect(courses.map((c) => [c.name, c.startSection, c.endSection])).toEqual([
+      ["生理学", 4, 5],
+      ["生理学", 6, 7],
+      ["大学英语3", 9, 10],
+      ["大学英语3", 11, 12],
+    ])
   })
 
   it("maps grade rows to Orahako Grade objects", () => {
@@ -442,5 +672,349 @@ describe("auth slice eager captcha contract", () => {
     const refreshed = await auth.refreshCaptcha?.()
     expect(refreshed).toMatch(/^data:image\/jpeg;base64,/)
     expect(fetchWithJar).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("Batch 1 & 2 parsers and slices", () => {
+  it("maps unscheduled course tasks and distinguishes online vs in_person", () => {
+    const courses = mapUnscheduledCourseTasks(
+      [
+        {
+          kcmc: "心理统计学",
+          kcbh: "JS020",
+          teaxm: "李文福",
+          xf: "4",
+          kcdlmc: "专业课",
+          xdfsmc: "必修",
+        },
+        {
+          kcmc: "服装色彩搭配",
+          kcbh: "WL20182309Z",
+          teaxm: "",
+          xf: "1",
+          kcdlmc: "通识课",
+          kcflmc: "人文科学类",
+          xdfsmc: "选修",
+          xmmc: "智慧树",
+          jxbmc: "教学班1",
+          kcrwdm: "1202358",
+        },
+        {
+          kcmc: "大学生职业发展与就业指导",
+          kcbh: "XS002",
+          teaxm: "强景",
+          xf: "1",
+          kcdlmc: "公共课",
+          xdfsmc: "必修",
+          xmmc: "",
+        },
+      ],
+      [
+        {
+          kcmc: "心理统计学",
+          kcbh: "JS020",
+          xq: "4",
+          jcdm: "0607",
+          zc: "16",
+        },
+      ]
+    )
+
+    expect(courses).toHaveLength(2)
+    expect(courses[0]).toMatchObject({
+      name: "服装色彩搭配",
+      code: "WL20182309Z",
+      weekDay: 0,
+      startSection: 0,
+      endSection: 0,
+      credit: "1",
+      courseType: "通识课",
+      deliveryMode: "online",
+      note: "智慧树 · 人文科学类 · 选修",
+    })
+    expect(courses[1]).toMatchObject({
+      name: "大学生职业发展与就业指导",
+      teacher: "强景",
+      deliveryMode: "in_person",
+    })
+
+    const filtered = mapUnscheduledCourseTasks(
+      [
+        { kcmc: "服装色彩搭配", kcbh: "WL1", kcdlmc: "通识课", xdfsmc: "选修" },
+        { kcmc: "职业发展", kcbh: "XS002", kcdlmc: "公共课", xdfsmc: "必修" },
+      ],
+      [],
+      "通识"
+    )
+    expect(filtered.map((c) => c.name)).toEqual(["服装色彩搭配"])
+  })
+
+  it("computes grade statistics, distribution, and JNMC scales", () => {
+    const grades = [
+      { courseName: "A", courseCode: "C1", semester: "2025-2026-1", numericScore: 94, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "B", courseCode: "C2", semester: "2025-2026-1", numericScore: 83, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "C", courseCode: "C3", semester: "2025-2026-1", numericScore: 74, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "D", courseCode: "C4", semester: "2025-2026-1", numericScore: 62, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "E", courseCode: "C5", semester: "2025-2026-1", numericScore: 45, isMajor: false, isPass: false, isValid: true, isDegreeCourse: false },
+      { courseName: "OtherTerm", courseCode: "C7", semester: "2025-2026-2", numericScore: 100, isMajor: true, isPass: true, isValid: true, isDegreeCourse: false },
+      { courseName: "Ignored", courseCode: "C6", semester: "2025-2026-1", numericScore: 10, isMajor: false, isPass: false, isValid: false, isDegreeCourse: false },
+    ]
+
+    expect(computeGradeStatistics(grades, { semester: "2025-2026-1" })).toEqual({
+      scope: "semester",
+      semester: "2025-2026-1",
+      highestScore: 94,
+      lowestScore: 45,
+      averageScore: 71.6,
+    })
+
+    expect(computeGradeStatistics(grades, { semester: "202501" })).toEqual({
+      scope: "semester",
+      semester: "202501",
+      highestScore: 94,
+      lowestScore: 45,
+      averageScore: 71.6,
+    })
+
+    expect(computeGradeDistribution(grades, { semester: "2025-2026-1" }).map((d) => [d.levelCode, d.count])).toEqual([
+      ["90-100", 1],
+      ["80-89", 1],
+      ["70-79", 1],
+      ["60-69", 1],
+      ["0-59", 1],
+    ])
+
+    expect(computeGradeDistribution(grades).map((d) => [d.levelCode, d.count])).toEqual([
+      ["90-100", 2],
+      ["80-89", 1],
+      ["70-79", 1],
+      ["60-69", 1],
+      ["0-59", 1],
+    ])
+
+    expect(JNMC_GPA_SCALE.max).toBe(5.0)
+    for (const score of [95, 90, 85, 80, 75, 70, 65, 60, 59]) {
+      const gpa = score >= 60 ? (score - 50) / 10 : 0
+      const band = JNMC_GPA_SCALE.bands.find((b) => gpa >= b.min)
+      expect(JNMC_GRADE_SCALE.letterOfScore(score)).toBe(band?.letter)
+    }
+    expect(JNMC_GRADE_SCALE.letterOfGradeLevel("优秀")).toBe("A")
+    expect(JNMC_GRADE_SCALE.letterOfGradeLevel("及格")).toBe("C")
+    expect(JNMC_GRADE_SCALE.letterOfGradeLevel("不及格")).toBe("F")
+  })
+
+  it("maps credit batches, declarations, records, and summary", () => {
+    const rows = [
+      {
+        sbxfdm: "1337363",
+        xnxqmc: "2026-2027-1",
+        xmlxmc: "创新创业实践学分",
+        xmfl: "科研创新类",
+        sqxf: "1.9",
+        rdxf: "1.9",
+        shztdm: "3",
+        ztmc: "审核通过",
+        xsbh: "202505030122",
+        xsxm: "测试学生",
+        yxmc: "精神卫生学院",
+        zymc: "应用心理学（本科）",
+      },
+      {
+        sbxfdm: "1310408",
+        xnxqmc: "2025-2026-1",
+        xmlxmc: "创新创业实践学分",
+        xmfl: "科研创新类",
+        sqxf: "0.3",
+        rdxf: "0.3",
+        shztdm: "3",
+        ztmc: "审核通过",
+      },
+      {
+        sbxfdm: "999",
+        xnxqmc: "2025-2026-1",
+        xmlxmc: "待审核项目",
+        sqxf: "1.0",
+        rdxf: "1.0",
+        shztdm: "1",
+        ztmc: "审核中",
+      },
+    ]
+
+    expect(mapCreditBatches(rows)).toEqual([
+      { batchId: "2026-2027-1", name: "2026-2027-1" },
+      { batchId: "2025-2026-1", name: "2025-2026-1" },
+    ])
+    expect(mapCreditDeclarations(rows, { batchId: "2026-2027-1" })).toHaveLength(1)
+    expect(mapCreditRecords(rows, { itemName: "待审核" })).toHaveLength(1)
+    expect(computeCreditSummary(rows)).toEqual({
+      studentId: "202505030122",
+      name: "测试学生",
+      department: "精神卫生学院",
+      major: "应用心理学（本科）",
+      totalCredits: 2.2,
+    })
+  })
+
+  it("maps evaluation tasks and viewPj detail items", () => {
+    const tasks = mapEvaluationTasks(
+      [
+        {
+          dm: "3595927",
+          pjdm: "14342320",
+          kcmc: "国家安全教育",
+          teaxm: "吕庆建",
+          teabh: "2419038",
+          jxhjmc: "理论教学",
+          qsrq: "2025-09-22",
+          jkrq: "2025-09-27",
+          xnxqdm: "202501",
+          xnxqmc: "2025-2026-1",
+        },
+        {
+          dm: "3637200",
+          pjdm: null,
+          kcmc: "临床医学概论",
+          teaxm: "姚林林",
+          xnxqdm: "202502",
+          xnxqmc: "2025-2026-2",
+        },
+      ],
+      "qmpj"
+    )
+
+    expect(tasks[0]).toMatchObject({
+      wid: "14342320",
+      wjid: "14342320",
+      courseName: "国家安全教育",
+      teacherName: "吕庆建",
+      term: "2025-2026-1",
+      evalType: "qmpj",
+      evalTypeName: "期末评价",
+      status: "ended",
+    })
+    expect(tasks[1].wjid).toBeUndefined()
+    expect(tasks[1].status).toBe("unknown")
+
+    const detail = mapEvaluationViewDetail("14342320", [
+      { zbmc: "具有高尚的师德风范", dtjg: "88" },
+    ])
+    expect(detail.wjid).toBe("14342320")
+    expect(detail.questions).toHaveLength(1)
+    expect(detail.questions[0].options[0]).toMatchObject({
+      text: "88",
+      score: 88,
+      scoreRatio: 0.88,
+    })
+  })
+
+  it("wires up Batch 1 & 2 slices on createJnmcSchoolProvider", async () => {
+    const fetchWithJar = vi.fn(async (_jar: unknown, req: { url: string }) => {
+      if (req.url.includes("xskktzd!getDataList.action")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 1,
+              rows: [{ kcmc: "服装色彩搭配", kcbh: "WL1", xmmc: "智慧树" }],
+            }),
+        }
+      }
+      if (req.url.includes("xsgrkbcx!getDataList.action")) {
+        return { status: 200, headers: {}, text: async () => JSON.stringify({ total: 0, rows: [] }) }
+      }
+      if (req.url.includes("xskccjxx!getDataList.action")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 2,
+              rows: [
+                { kcmc: "课程A", zcj: "90", isactive: "1" },
+                { kcmc: "课程B", zcj: "80", isactive: "1" },
+              ],
+            }),
+        }
+      }
+      if (req.url.includes("xscxxfxx!getDataList.action")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 1,
+              rows: [{ xnxqmc: "2026-2027-1", xmlxmc: "创新创业实践学分", rdxf: "1.9", shztdm: "3", ztmc: "审核通过" }],
+            }),
+        }
+      }
+      if (req.url.includes("XsHdgl/getDateList")) {
+        return { status: 200, headers: {}, text: async () => JSON.stringify({ total: 0, rows: [] }) }
+      }
+      if (req.url.includes("teapj/pjDatas")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () =>
+            JSON.stringify({
+              total: 1,
+              rows: [{ dm: "1", pjdm: null, kcmc: "课程A", teaxm: "张老师", xnxqdm: "202601" }],
+            }),
+        }
+      }
+      if (req.url.includes("teapj/viewPjData")) {
+        return {
+          status: 200,
+          headers: {},
+          text: async () => JSON.stringify([{ zbmc: "态度认真", dtjg: "95" }]),
+        }
+      }
+      if (req.url.includes("xsjxjhxx!getDataList1.action")) {
+        return { status: 200, headers: {}, text: async () => JSON.stringify({ total: 0, rows: [] }) }
+      }
+      return { status: 200, headers: {}, text: async () => "{}" }
+    })
+
+    const provider = createJnmcSchoolProvider({
+      http: {} as never,
+      storage: {} as never,
+      i18n: {} as never,
+      query: { invalidate: vi.fn() } as never,
+      session: {
+        createCookieJar: () => ({ getAllCookies: async () => [] }),
+        fetchWithJar,
+        setArtifact: vi.fn(),
+        getArtifact: vi.fn(),
+        getSnapshot: () => ({}),
+        clearCredential: vi.fn(),
+        setSessionExpired: vi.fn(),
+      } as never,
+    })
+
+    const unscheduled = await provider.slices.timetable!.getUnscheduledCourses!({ semester: "2026-2027-1" })
+    expect(unscheduled).toHaveLength(1)
+    expect(unscheduled[0].deliveryMode).toBe("online")
+
+    const stats = await provider.slices.grades!.getGradeStatistics!()
+    expect(stats.averageScore).toBe(85)
+    const dist = await provider.slices.grades!.getGradeDistribution!()
+    expect(dist.find((d) => d.levelCode === "90-100")?.count).toBe(1)
+
+    const summary = await provider.slices.credits!.getCreditSummary()
+    expect(summary.totalCredits).toBe(1.9)
+    const acts = await provider.slices.credits!.getCreditLibraryActivities({})
+    expect(acts.items).toEqual([])
+
+    const evalTypes = await provider.slices.evaluation!.getEvaluationTypes({ semester: "2026-2027-1" })
+    expect(evalTypes).toHaveLength(2)
+    expect(evalTypes[0].count).toBe(1)
+    const detail = await provider.slices.evaluation!.getEvaluationDetail({ groupNo: "14342320", evalType: "qmpj" })
+    expect(detail.questions).toHaveLength(1)
+    await expect(
+      provider.slices.evaluation!.submitEvaluation({ groupNo: "1", wjid: "1", evalType: "qmpj", answers: [] })
+    ).rejects.toThrow("未开放评教时段")
+
+    const recalc = await provider.slices.trainingPlan!.recalculateAcademicCompletion!()
+    expect(recalc.lastCalculatedAt).toBeTruthy()
   })
 })

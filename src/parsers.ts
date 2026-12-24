@@ -2,16 +2,27 @@ import type {
   AcademicCompletion,
   AcademicWarning,
   Course,
+  CreditBatch,
+  CreditDeclaration,
+  CreditQueryOptions,
+  CreditRecord,
+  CreditSummary,
   CurrentWeek,
+  EvaluationDetail,
+  EvaluationTask,
   Exam,
   ExamStatus,
   GPAStats,
   Grade,
+  GradeAnalyticsQueryOptions,
+  GradeDistribution,
+  GradeStatistics,
+  LibraryActivity,
   StudentInfo,
   TermCalendar,
   TrainingPlan,
 } from "@orahako/academic-sdk"
-import { formatSemesterDisplay } from "./config"
+import { formatSemesterDisplay, JNMC_SCHEDULE_RULES, normalizeSemesterCode } from "./config"
 
 export interface JnmcScheduleRow {
   kcmc?: string
@@ -28,6 +39,8 @@ export interface JnmcScheduleRow {
   sknrjj?: string
   bzsm?: string
   kcbh?: string
+  dgksdm?: string
+  flfzmc?: string
 }
 
 export interface JnmcGradeRow {
@@ -140,8 +153,118 @@ export function parseSectionRange(jcdm?: string): { startSection: number; endSec
   return { startSection: 1, endSection: 1 }
 }
 
+function uniqueNonEmpty(values: ReadonlyArray<string | undefined>): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of values) {
+    const trimmed = raw?.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function extractRawRows(raw?: Record<string, unknown>): Record<string, unknown>[] {
+  if (!raw) return []
+  const merged = raw.mergedRows
+  if (Array.isArray(merged)) {
+    return merged.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+  }
+  return [raw]
+}
+
+function combineMergedRaw(
+  firstRaw: Record<string, unknown> | undefined,
+  secondRaw: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  const allRows = [...extractRawRows(firstRaw), ...extractRawRows(secondRaw)]
+  if (allRows.length === 0) return undefined
+  if (allRows.length === 1) return allRows[0]
+  return {
+    ...allRows[0],
+    mergedRows: allRows,
+  }
+}
+
+function mergeAdjacentCourses(courses: readonly Course[]): Course[] {
+  const mealBreaks = new Set<number>(
+    [JNMC_SCHEDULE_RULES.lunchAfter, JNMC_SCHEDULE_RULES.dinnerAfter].filter(
+      (n): n is number => typeof n === "number" && Number.isFinite(n)
+    )
+  )
+
+  interface IndexedCourse {
+    index: number
+    course: Course
+  }
+
+  const groups = new Map<string, IndexedCourse[]>()
+  courses.forEach((course, index) => {
+    const key = [
+      course.name,
+      course.weekDay,
+      course.weekList?.join(",") ?? course.weeks ?? "",
+      course.teacher ?? "",
+      course.classroom ?? "",
+      course.classType ?? "",
+      course.classId ?? "",
+      course.note ?? "",
+      course.code ?? "",
+    ].join("\u0000")
+    const list = groups.get(key)
+    if (list) {
+      list.push({ index, course })
+    } else {
+      groups.set(key, [{ index, course }])
+    }
+  })
+
+  const mergedWithIndex: IndexedCourse[] = []
+  for (const group of groups.values()) {
+    const sorted = [...group].sort(
+      (a, b) => a.course.startSection - b.course.startSection || a.course.endSection - b.course.endSection
+    )
+    let current: IndexedCourse = sorted[0]
+    for (let i = 1; i < sorted.length; i += 1) {
+      const next = sorted[i]
+      if (
+        current.course.endSection + 1 === next.course.startSection &&
+        !mealBreaks.has(current.course.endSection)
+      ) {
+        current = {
+          index: Math.min(current.index, next.index),
+          course: {
+            ...current.course,
+            endSection: Math.max(current.course.endSection, next.course.endSection),
+            raw: combineMergedRaw(current.course.raw, next.course.raw),
+          },
+        }
+      } else {
+        mergedWithIndex.push(current)
+        current = next
+      }
+    }
+    mergedWithIndex.push(current)
+  }
+
+  mergedWithIndex.sort((a, b) => a.index - b.index)
+  return mergedWithIndex.map((item) => item.course)
+}
+
 export function mapScheduleRows(rows: readonly JnmcScheduleRow[], filterWeek?: number): Course[] {
-  const courses: Course[] = []
+  interface ScheduleBucket {
+    name: string
+    weekDay: number
+    startSection: number
+    endSection: number
+    weekList: number[]
+    classId: string
+    classType: string
+    rows: JnmcScheduleRow[]
+  }
+
+  const buckets = new Map<string, ScheduleBucket>()
 
   for (const row of rows) {
     const weekDay = Number.parseInt(String(row.xq ?? "0"), 10)
@@ -153,26 +276,91 @@ export function mapScheduleRows(rows: readonly JnmcScheduleRow[], filterWeek?: n
     }
 
     const { startSection, endSection } = parseSectionRange(row.jcdm)
-    const noteParts = [row.sknrjj?.trim(), row.bzsm?.trim()].filter(Boolean)
+    const name = row.kcmc?.trim() || "未命名课程"
+    const classId = row.jxbmc?.trim() || ""
+    const classType = row.jxhjmc?.trim() || ""
+    const weekKey = weekList.length > 0 ? weekList.join(",") : (row.zc?.trim() ?? "")
+    const key = [name, weekDay, startSection, endSection, weekKey, classType, classId].join("\u0000")
 
-    courses.push({
-      name: row.kcmc?.trim() || "未命名课程",
-      ...(row.kcbh ? { code: row.kcbh.trim() } : {}),
-      ...(row.teaxms ? { teacher: row.teaxms.trim() } : {}),
-      ...(row.jxcdmc ? { classroom: row.jxcdmc.trim() } : {}),
-      weekDay,
-      startSection,
-      endSection,
-      ...(row.zc ? { weeks: row.zc.trim() } : {}),
-      ...(weekList.length > 0 ? { weekList } : {}),
-      ...(row.jxbmc ? { classId: row.jxbmc.trim() } : {}),
-      ...(row.jxhjmc ? { classType: row.jxhjmc.trim() } : {}),
+    const existing = buckets.get(key)
+    if (existing) {
+      existing.rows.push(row)
+    } else {
+      buckets.set(key, {
+        name,
+        weekDay,
+        startSection,
+        endSection,
+        weekList,
+        classId,
+        classType,
+        rows: [row],
+      })
+    }
+  }
+
+  const stageACourses: Course[] = []
+
+  for (const bucket of buckets.values()) {
+    const bucketRows = bucket.rows
+    const teachers = uniqueNonEmpty(bucketRows.map((r) => r.teaxms))
+    const classrooms = uniqueNonEmpty(bucketRows.map((r) => r.jxcdmc))
+    const code = uniqueNonEmpty(bucketRows.map((r) => r.kcbh))[0]
+    const weeks = uniqueNonEmpty(bucketRows.map((r) => r.zc))[0]
+
+    const hasGroup = bucketRows.some((r) => Boolean(r.flfzmc?.trim()))
+    let groupNote = ""
+    if (hasGroup) {
+      if (bucketRows.length === 1) {
+        groupNote = bucketRows[0].flfzmc?.trim() ?? ""
+      } else {
+        const groupParts = uniqueNonEmpty(
+          bucketRows.map((r) => {
+            const group = r.flfzmc?.trim()
+            if (!group) return undefined
+            const teacher = r.teaxms?.trim()
+            const room = r.jxcdmc?.trim()
+            if (classrooms.length > 1 && room) {
+              return `${group}: ${teacher || "未指定教师"} (${room})`
+            }
+            return teacher ? `${group}: ${teacher}` : group
+          })
+        )
+        groupNote = groupParts.join(" / ")
+      }
+    }
+
+    const contentNotes = uniqueNonEmpty(
+      bucketRows.flatMap((r) => [r.sknrjj, r.bzsm])
+    )
+    const noteParts = [groupNote, ...contentNotes].filter(Boolean)
+
+    const raw: Record<string, unknown> =
+      bucketRows.length === 1
+        ? (bucketRows[0] as unknown as Record<string, unknown>)
+        : {
+            ...(bucketRows[0] as unknown as Record<string, unknown>),
+            mergedRows: bucketRows,
+          }
+
+    stageACourses.push({
+      name: bucket.name,
+      ...(code ? { code } : {}),
+      ...(teachers.length > 0 ? { teacher: teachers.join(" / ") } : {}),
+      ...(classrooms.length > 0 ? { classroom: classrooms.join(" / ") } : {}),
+      weekDay: bucket.weekDay,
+      startSection: bucket.startSection,
+      endSection: bucket.endSection,
+      ...(weeks ? { weeks } : {}),
+      ...(bucket.weekList.length > 0 ? { weekList: bucket.weekList } : {}),
+      ...(bucket.classId ? { classId: bucket.classId } : {}),
+      ...(bucket.classType ? { classType: bucket.classType } : {}),
       ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
-      raw: row as unknown as Record<string, unknown>,
+      raw,
     })
   }
 
-  return courses
+  return mergeAdjacentCourses(stageACourses)
 }
 
 function isPassingGrade(scoreText?: string): boolean {
@@ -794,4 +982,415 @@ export function mapAcademicWarningRows(
     ...(row.yjxx?.trim() ? { description: row.yjxx.trim() } : {}),
     ...(row.xnxqmc?.trim() ? { term: row.xnxqmc.trim() } : {}),
   }))
+}
+
+export interface JnmcCourseTaskRow {
+  kcmc?: string
+  kcbh?: string
+  teaxm?: string
+  xf?: string | number
+  jhxs?: string | number
+  kkxs?: string | number
+  kcdlmc?: string
+  kcflmc?: string
+  xdfsmc?: string
+  xzfsmc?: string
+  xmmc?: string
+  jxbmc?: string
+  jxbdm?: string
+  kcrwdm?: string
+  xid?: string
+}
+
+const ONLINE_PLATFORM_RE = /智慧树|超星|慕课|尔雅|网课|在线|学堂在线|MOOC/i
+
+export function mapUnscheduledCourseTasks(
+  taskRows: readonly JnmcCourseTaskRow[],
+  scheduledRows: readonly JnmcScheduleRow[],
+  courseCategory?: string
+): Course[] {
+  const scheduledNames = new Set(
+    scheduledRows.map((r) => r.kcmc?.trim()).filter((v): v is string => Boolean(v))
+  )
+  const scheduledCodes = new Set(
+    scheduledRows.map((r) => r.kcbh?.trim()).filter((v): v is string => Boolean(v))
+  )
+  const categoryFilter = courseCategory?.trim().toLowerCase() ?? ""
+
+  const result: Course[] = []
+  for (const row of taskRows) {
+    const name = row.kcmc?.trim()
+    if (!name) continue
+    const code = row.kcbh?.trim()
+    if (scheduledNames.has(name) || (code && scheduledCodes.has(code))) {
+      continue
+    }
+
+    if (categoryFilter) {
+      const matchesCategory = [row.kcdlmc, row.kcflmc, row.xdfsmc].some((v) =>
+        v?.trim().toLowerCase().includes(categoryFilter)
+      )
+      if (!matchesCategory) continue
+    }
+
+    const isOnline =
+      Boolean(code && code.toUpperCase().startsWith("WL")) ||
+      ONLINE_PLATFORM_RE.test(row.xmmc ?? "")
+    const courseType = row.kcdlmc?.trim() || row.xdfsmc?.trim()
+    const noteParts = uniqueNonEmpty([row.xmmc, row.kcflmc, row.xdfsmc])
+    const scheduleId = row.kcrwdm?.trim() || row.xid?.trim()
+    const credit =
+      row.xf !== undefined && row.xf !== null && String(row.xf).trim() !== ""
+        ? String(row.xf).trim()
+        : undefined
+
+    result.push({
+      name,
+      ...(code ? { code } : {}),
+      ...(row.teaxm?.trim() ? { teacher: row.teaxm.trim() } : {}),
+      weekDay: 0,
+      startSection: 0,
+      endSection: 0,
+      ...(credit ? { credit } : {}),
+      ...(courseType ? { courseType } : {}),
+      ...(row.jxbmc?.trim() ? { classId: row.jxbmc.trim() } : {}),
+      ...(scheduleId ? { scheduleId } : {}),
+      deliveryMode: isOnline ? "online" : "in_person",
+      ...(noteParts.length > 0 ? { note: noteParts.join(" · ") } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    })
+  }
+  return result
+}
+
+function filterGradesForAnalytics(
+  grades: readonly Grade[],
+  options?: GradeAnalyticsQueryOptions
+): number[] {
+  const semesterCode = normalizeSemesterCode(options?.semester)
+  const courseCode = options?.courseCode?.trim()
+  const scores: number[] = []
+  for (const g of grades) {
+    if (!g.isValid) continue
+    if (semesterCode && normalizeSemesterCode(g.semester) !== semesterCode) continue
+    if (courseCode && g.courseCode?.trim() !== courseCode) continue
+    if (typeof g.numericScore === "number" && !Number.isNaN(g.numericScore)) {
+      scores.push(g.numericScore)
+    }
+  }
+  return scores
+}
+
+export function computeGradeStatistics(
+  grades: readonly Grade[],
+  options?: GradeAnalyticsQueryOptions
+): GradeStatistics {
+  const scores = filterGradesForAnalytics(grades, options)
+  const scope = options?.semester ? "semester" : "all"
+
+  if (scores.length === 0) {
+    return {
+      scope,
+      ...(options?.semester ? { semester: options.semester } : {}),
+      ...(options?.courseCode ? { courseCode: options.courseCode } : {}),
+      highestScore: 0,
+      lowestScore: 0,
+      averageScore: 0,
+    }
+  }
+
+  let highest = scores[0]
+  let lowest = scores[0]
+  let sum = 0
+  for (const s of scores) {
+    if (s > highest) highest = s
+    if (s < lowest) lowest = s
+    sum += s
+  }
+
+  return {
+    scope,
+    ...(options?.semester ? { semester: options.semester } : {}),
+    ...(options?.courseCode ? { courseCode: options.courseCode } : {}),
+    highestScore: roundTo(highest, 2),
+    lowestScore: roundTo(lowest, 2),
+    averageScore: roundTo(sum / scores.length, 2),
+  }
+}
+
+export function computeGradeDistribution(
+  grades: readonly Grade[],
+  options?: GradeAnalyticsQueryOptions
+): GradeDistribution[] {
+  const scores = filterGradesForAnalytics(grades, options)
+  const scope = options?.semester ? "semester" : "all"
+  const bands = [
+    { levelCode: "90-100", levelName: "优秀", min: 90, max: Number.POSITIVE_INFINITY, count: 0 },
+    { levelCode: "80-89", levelName: "良好", min: 80, max: 90, count: 0 },
+    { levelCode: "70-79", levelName: "中等", min: 70, max: 80, count: 0 },
+    { levelCode: "60-69", levelName: "及格", min: 60, max: 70, count: 0 },
+    { levelCode: "0-59", levelName: "不及格", min: Number.NEGATIVE_INFINITY, max: 60, count: 0 },
+  ]
+
+  for (const score of scores) {
+    const band = bands.find((b) => score >= b.min && score < b.max)
+    if (band) band.count += 1
+  }
+
+  return bands.map((b) => ({
+    scope,
+    ...(options?.semester ? { semester: options.semester } : {}),
+    ...(options?.courseCode ? { courseCode: options.courseCode } : {}),
+    levelCode: b.levelCode,
+    levelName: b.levelName,
+    count: b.count,
+  }))
+}
+
+export interface JnmcCreditRow {
+  sbxfdm?: string
+  xnxqmc?: string
+  xmlxmc?: string
+  xmfl?: string
+  dmmc?: string
+  dj?: string
+  sqxf?: string | number
+  rdxf?: string | number
+  zcj?: string | number
+  xmsj?: string
+  ztmc?: string
+  shztdm?: string | number
+  xsbh?: string
+  xsxm?: string
+  yxmc?: string
+  zymc?: string
+}
+
+export interface JnmcSecondClassActivityRow {
+  hdmc?: string
+  mc?: string
+  title?: string
+  zbdw?: string
+  organizer?: string
+  hdlxmc?: string
+  category?: string
+  hdsj?: string
+  hdnr?: string
+  bz?: string
+}
+
+function getCreditItemName(row: JnmcCreditRow): string {
+  return row.dmmc?.trim() || row.xmlxmc?.trim() || row.xmfl?.trim() || "创新学分项目"
+}
+
+function filterCreditRows(
+  rows: readonly JnmcCreditRow[],
+  options?: CreditQueryOptions
+): JnmcCreditRow[] {
+  const batchId = options?.batchId?.trim()
+  const itemKeyword = options?.itemName?.trim().toLowerCase()
+  return rows.filter((row) => {
+    if (batchId && row.xnxqmc?.trim() !== batchId) return false
+    if (itemKeyword && !getCreditItemName(row).toLowerCase().includes(itemKeyword)) return false
+    return true
+  })
+}
+
+export function mapCreditBatches(rows: readonly JnmcCreditRow[]): CreditBatch[] {
+  const seen = new Set<string>()
+  const batches: CreditBatch[] = []
+  for (const row of rows) {
+    const term = row.xnxqmc?.trim()
+    if (!term || seen.has(term)) continue
+    seen.add(term)
+    batches.push({ batchId: term, name: term })
+  }
+  batches.sort((a, b) => b.batchId.localeCompare(a.batchId))
+  return batches
+}
+
+export function mapCreditDeclarations(
+  rows: readonly JnmcCreditRow[],
+  options?: CreditQueryOptions
+): CreditDeclaration[] {
+  return filterCreditRows(rows, options).map((row) => {
+    const score = parseNumericField(row.sqxf)
+    return {
+      itemName: getCreditItemName(row),
+      ...(row.xmlxmc?.trim() ? { categoryMajor: row.xmlxmc.trim() } : {}),
+      ...(row.xmfl?.trim() ? { categoryMinor: row.xmfl.trim() } : {}),
+      ...(row.dj?.trim() ? { awardLevel: row.dj.trim() } : {}),
+      ...(!Number.isNaN(score) ? { score } : {}),
+      ...(row.xnxqmc?.trim() ? { batch: row.xnxqmc.trim() } : {}),
+      ...(row.ztmc?.trim() ? { status: row.ztmc.trim() } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+export function mapCreditRecords(
+  rows: readonly JnmcCreditRow[],
+  options?: CreditQueryOptions
+): CreditRecord[] {
+  return filterCreditRows(rows, options).map((row) => {
+    const referenceScore = parseNumericField(row.sqxf)
+    const actualScore = parseNumericField(row.rdxf)
+    const grade =
+      row.zcj !== undefined && row.zcj !== null && String(row.zcj).trim() !== ""
+        ? String(row.zcj).trim()
+        : undefined
+    return {
+      itemName: getCreditItemName(row),
+      ...(row.xmsj?.trim() ? { year: row.xmsj.trim() } : {}),
+      ...(row.xmlxmc?.trim() ? { categoryMajor: row.xmlxmc.trim() } : {}),
+      ...(row.xmfl?.trim() ? { categoryMinor: row.xmfl.trim() } : {}),
+      ...(row.dj?.trim() ? { awardLevel: row.dj.trim() } : {}),
+      ...(!Number.isNaN(referenceScore) ? { referenceScore } : {}),
+      ...(!Number.isNaN(actualScore) ? { actualScore } : {}),
+      ...(grade ? { grade } : {}),
+      ...(row.xnxqmc?.trim() ? { batch: row.xnxqmc.trim() } : {}),
+      ...(row.ztmc?.trim() ? { status: row.ztmc.trim() } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+export function computeCreditSummary(rows: readonly JnmcCreditRow[]): CreditSummary {
+  let totalCredits = 0
+  for (const row of rows) {
+    const actual = parseNumericField(row.rdxf)
+    if (Number.isNaN(actual) || actual <= 0) continue
+    const statusCode = row.shztdm !== undefined && row.shztdm !== null ? String(row.shztdm).trim() : ""
+    const statusText = row.ztmc?.trim() ?? ""
+    const hasStatus = Boolean(statusCode || statusText)
+    const isApproved = !hasStatus || statusCode === "3" || statusText.includes("通过")
+    if (isApproved) {
+      totalCredits += actual
+    }
+  }
+
+  const first = rows[0]
+  return {
+    ...(first?.xsbh?.trim() ? { studentId: first.xsbh.trim() } : {}),
+    ...(first?.xsxm?.trim() ? { name: first.xsxm.trim() } : {}),
+    ...(first?.yxmc?.trim() ? { department: first.yxmc.trim() } : {}),
+    ...(first?.zymc?.trim() ? { major: first.zymc.trim() } : {}),
+    totalCredits: roundTo(totalCredits, 2),
+  }
+}
+
+export function mapSecondClassActivities(
+  rows: readonly JnmcSecondClassActivityRow[]
+): LibraryActivity[] {
+  return rows.map((row) => {
+    const name = row.hdmc?.trim() || row.mc?.trim() || row.title?.trim() || "第二课堂活动"
+    const organizer = row.zbdw?.trim() || row.organizer?.trim()
+    const category = row.hdlxmc?.trim() || row.category?.trim()
+    const detail = [row.hdsj?.trim(), row.hdnr?.trim(), row.bz?.trim()].filter(Boolean).join(" · ")
+    return {
+      name,
+      ...(organizer ? { organizer } : {}),
+      ...(category ? { category } : {}),
+      ...(detail ? { detail } : {}),
+      raw: row as unknown as Record<string, unknown>,
+    }
+  })
+}
+
+export type JnmcEvaluationTypeCode = "qzpj" | "qmpj"
+
+export const JNMC_EVALUATION_TYPE_NAMES: Record<JnmcEvaluationTypeCode, string> = {
+  qzpj: "期中评价",
+  qmpj: "期末评价",
+}
+
+export interface JnmcEvaluationRow {
+  dm?: string
+  dgksdm?: string
+  kcrwdm?: string
+  kcmc?: string
+  teaxm?: string
+  teabh?: string
+  teadm?: string
+  jxhjdm?: string
+  jxhjmc?: string
+  qsrq?: string
+  jkrq?: string
+  pjdm?: string | null
+  xnxqdm?: string
+  xnxqmc?: string
+  xsdm?: string
+}
+
+export interface JnmcEvaluationViewItem {
+  zbmc?: string
+  dtjg?: string
+}
+
+export function mapEvaluationTasks(
+  rows: readonly JnmcEvaluationRow[],
+  evalType: JnmcEvaluationTypeCode
+): EvaluationTask[] {
+  const evalTypeName = JNMC_EVALUATION_TYPE_NAMES[evalType]
+  return rows.map((row, index) => {
+    const pjdm = row.pjdm?.trim() || undefined
+    const dm = row.dm?.trim() || undefined
+    const courseName = row.kcmc?.trim() || undefined
+    const teacherName = row.teaxm?.trim() || undefined
+    const name = [courseName, teacherName].filter(Boolean).join(" · ") || "未命名评教"
+    const teacherId = row.teadm?.trim() || row.teabh?.trim() || undefined
+    const term = row.xnxqdm?.trim()
+      ? formatSemesterDisplay(row.xnxqdm)
+      : row.xnxqmc?.trim() || undefined
+
+    return {
+      wid: pjdm || dm || `${evalType}-${index + 1}`,
+      ...(pjdm ? { wjid: pjdm } : {}),
+      name,
+      ...(courseName ? { courseName } : {}),
+      ...(teacherName ? { teacherName } : {}),
+      ...(teacherId ? { teacherId } : {}),
+      ...(term ? { term } : {}),
+      ...(row.xnxqmc?.trim() ? { termName: row.xnxqmc.trim() } : {}),
+      evalType,
+      evalTypeName,
+      ...(row.jxhjmc?.trim() ? { categoryName: row.jxhjmc.trim() } : {}),
+      ...(row.qsrq?.trim() ? { startTime: row.qsrq.trim() } : {}),
+      ...(row.jkrq?.trim() ? { endTime: row.jkrq.trim() } : {}),
+      status: pjdm ? "ended" : "unknown",
+      sequence: index + 1,
+      ...((pjdm || dm) ? { groupNo: pjdm || dm } : {}),
+      ...(dm ? { providerTaskId: dm } : {}),
+    }
+  })
+}
+
+export function mapEvaluationViewDetail(
+  wjid: string,
+  items: readonly JnmcEvaluationViewItem[]
+): EvaluationDetail {
+  return {
+    wjid,
+    questions: items.map((item, index) => {
+      const answerText = item.dtjg?.trim() || ""
+      const parsedScore = Number.parseFloat(answerText)
+      const score = Number.isNaN(parsedScore) ? 0 : parsedScore
+      return {
+        tmid: String(index + 1),
+        wjid,
+        text: item.zbmc?.trim() || "",
+        questionType: "single",
+        maxScore: 100,
+        order: index + 1,
+        options: [
+          {
+            wid: `${index + 1}-1`,
+            text: answerText,
+            score,
+            scoreRatio: score / 100,
+          },
+        ],
+      }
+    }),
+  }
 }
