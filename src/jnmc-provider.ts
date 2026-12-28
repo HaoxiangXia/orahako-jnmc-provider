@@ -49,9 +49,6 @@ import {
 import {
   type CookieJar,
   type HttpResponse,
-  type PluginHttpService,
-  type PluginI18nService,
-  type PluginStorageService,
 } from "@orahako/sdk"
 import {
   formatSemesterDisplay,
@@ -108,9 +105,6 @@ import {
 } from "./parsers"
 
 export interface JnmcProviderDeps {
-  readonly http: PluginHttpService
-  readonly storage: PluginStorageService
-  readonly i18n: PluginI18nService
   readonly query: QueryService
   readonly session: SessionService
 }
@@ -137,12 +131,17 @@ function isLoginPageHtml(html: string): boolean {
   )
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
 export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider {
   let jar: CookieJar = deps.session.createCookieJar()
   let authenticated = false
   let currentUsername = ""
   let captchaDataUrl: string | null = null
   let inFlightCaptcha: Promise<void> | null = null
+  let loginGeneration = 0
 
   async function serializeJar(): Promise<string> {
     const entries = await jar.getAllCookies()
@@ -159,12 +158,18 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
     deps.session.setArtifact(COOKIE_ARTIFACT_KEY, null, JNMC_SCHOOL_ID)
   }
 
+  function advanceLoginGeneration(): void {
+    loginGeneration += 1
+    inFlightCaptcha = null
+  }
+
   async function requestWithJar(
     url: string,
     init: {
       method: "GET" | "POST"
       headers?: Record<string, string>
       body?: string | URLSearchParams
+      persist?: boolean
     }
   ): Promise<HttpResponse> {
     const res = await deps.session.fetchWithJar(jar, {
@@ -175,7 +180,9 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
       redirect: "follow",
       timeoutMs: 20000,
     })
-    await persistJar()
+    if (init.persist !== false) {
+      await persistJar()
+    }
     return res
   }
 
@@ -198,7 +205,7 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
     })
 
     const text = await res.text()
-    if (isLoginPageHtml(text)) {
+    if (res.status === 401 || res.status === 403 || isLoginPageHtml(text)) {
       authenticated = false
       throw new ProviderError(ProviderErrorCode.AUTH_SESSION_EXPIRED, "教务会话已过期，请重新登录")
     }
@@ -380,10 +387,18 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
       try {
         const res = await requestWithJar(url, { method: "GET" })
         const html = await res.text()
-        if (!isLoginPageHtml(html)) {
-          auditHtml = html
+        if (res.status === 401 || res.status === 403 || isLoginPageHtml(html)) {
+          authenticated = false
+          throw new ProviderError(
+            ProviderErrorCode.AUTH_SESSION_EXPIRED,
+            "教务会话已过期，请重新登录"
+          )
         }
-      } catch {
+        auditHtml = html
+      } catch (error) {
+        if (error instanceof ProviderError && error.code === ProviderErrorCode.AUTH_SESSION_EXPIRED) {
+          throw error
+        }
         // ignore optional innovation credits html failure
       }
     }
@@ -421,9 +436,11 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
 
   async function prepareLogin(): Promise<void> {
     if (inFlightCaptcha) return inFlightCaptcha
-    inFlightCaptcha = (async () => {
+    const gen = loginGeneration
+    const request = (async () => {
       const url = `${JNMC_ENDPOINTS.captcha}?d=${Date.now()}`
-      const res = await requestWithJar(url, { method: "GET" })
+      const res = await requestWithJar(url, { method: "GET", persist: false })
+      if (gen !== loginGeneration) return
       if (res.status < 200 || res.status >= 300) {
         throw new ProviderError(
           ProviderErrorCode.NETWORK_ERROR,
@@ -438,17 +455,26 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
         (Array.isArray(contentTypeHeader) ? contentTypeHeader[0] : contentTypeHeader)
           ?.split(";")[0]
           ?.trim() || "image/jpeg"
-      captchaDataUrl = `data:${mime};base64,${arrayBufferToBase64(buf)}`
+      const dataUrl = `data:${mime};base64,${arrayBufferToBase64(buf)}`
+      if (gen !== loginGeneration) {
+        return
+      }
+      captchaDataUrl = dataUrl
     })()
+    inFlightCaptcha = request
     try {
-      await inFlightCaptcha
+      await request
     } finally {
-      inFlightCaptcha = null
+      if (inFlightCaptcha === request) {
+        inFlightCaptcha = null
+      }
     }
   }
 
   function resetLoginSession(): void {
+    advanceLoginGeneration()
     authenticated = false
+    currentUsername = ""
     captchaDataUrl = null
     clearJar()
   }
@@ -462,6 +488,7 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
   }
 
   async function loginStep1(input: LoginStep1Input): Promise<LoginStep1Result> {
+    const gen = loginGeneration
     const captcha = input.captcha?.trim() ?? ""
     if (!captcha) {
       throw new ProviderError(ProviderErrorCode.AUTH_CAPTCHA_REQUIRED, "请输入图形验证码")
@@ -482,12 +509,25 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
         Referer: `${JNMC_BASE_URL}/`,
       },
       body: body.toString(),
+      persist: false,
     })
 
+    if (gen !== loginGeneration) {
+      throw new ProviderError(ProviderErrorCode.AUTH_SESSION_EXPIRED, "登录会话已重置，请重试")
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new ProviderError(
+        ProviderErrorCode.NETWORK_ERROR,
+        `登录接口失败 (HTTP ${res.status})`,
+        undefined,
+        res.status
+      )
+    }
+
     const text = await res.text()
-    let payload: JnmcLoginResponse
+    let parsed: unknown
     try {
-      payload = JSON.parse(text) as JnmcLoginResponse
+      parsed = JSON.parse(text)
     } catch (err) {
       throw new ProviderError(
         ProviderErrorCode.BACKEND_PROTOCOL_ERROR,
@@ -496,6 +536,16 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
         res.status
       )
     }
+
+    if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) {
+      throw new ProviderError(
+        ProviderErrorCode.BACKEND_PROTOCOL_ERROR,
+        "登录接口返回格式异常",
+        undefined,
+        res.status
+      )
+    }
+    const payload = parsed as JnmcLoginResponse
 
     const code = typeof payload.code === "number" ? payload.code : -1
     if (code < 0) {
@@ -509,11 +559,18 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
       throw new ProviderError(ProviderErrorCode.BACKEND_BUSINESS_ERROR, msg)
     }
 
+    if (gen !== loginGeneration) {
+      throw new ProviderError(ProviderErrorCode.AUTH_SESSION_EXPIRED, "登录会话已重置，请重试")
+    }
+    const serialized = await serializeJar()
+    if (gen !== loginGeneration) {
+      throw new ProviderError(ProviderErrorCode.AUTH_SESSION_EXPIRED, "登录会话已重置，请重试")
+    }
     authenticated = true
     currentUsername = input.username.trim()
     captchaDataUrl = null
-    const serialized = await serializeJar()
     deps.session.setArtifact(COOKIE_ARTIFACT_KEY, serialized, JNMC_SCHOOL_ID)
+    deps.session.setSessionExpired(false)
 
     return {
       authenticated: true,
@@ -548,13 +605,14 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
       if (restored) {
         try {
           jar = deps.session.createCookieJar(restored)
-          authenticated = Boolean(snap.isAuthenticated)
+          authenticated = Boolean(snap.isAuthenticated && !snap.sessionExpired)
         } catch {
           jar = deps.session.createCookieJar()
         }
       }
     },
     async reset() {
+      advanceLoginGeneration()
       try {
         await requestWithJar(JNMC_ENDPOINTS.logout, { method: "GET" })
       } catch {
@@ -564,17 +622,28 @@ export function createJnmcSchoolProvider(deps: JnmcProviderDeps): SchoolProvider
       deps.query.invalidate({ providerId: JNMC_SCHOOL_ID })
     },
     async logout() {
+      advanceLoginGeneration()
       await this.reset()
       deps.session.clearCredential(JNMC_SCHOOL_ID)
     },
     async dispose() {
+      advanceLoginGeneration()
       captchaDataUrl = null
     },
-    async relogin(_options?: ProviderReloginOptions): Promise<boolean> {
+    async relogin(options?: ProviderReloginOptions): Promise<boolean> {
       const status = await checkAuthStatus()
-      if (status.authenticated) return true
-      deps.session.setSessionExpired(true)
-      return false
+      if (status.authenticated) {
+        deps.session.setSessionExpired(false)
+        return true
+      }
+      if (options?.silent === true) {
+        deps.session.setSessionExpired(true)
+        return false
+      }
+      throw new ProviderError(
+        ProviderErrorCode.AUTH_INVALID_CREDENTIAL,
+        "教务会话已过期，请输入验证码重新登录"
+      )
     },
     slices: {
       auth: {

@@ -18,19 +18,19 @@ const jnmcDictionary = defineDictionary({
   },
 })
 
-const JNMC_INJECT = ["i18n", "storage", "providers", "http", "session", "query"] as const
+const JNMC_INJECT = ["i18n", "providers", "session", "query"] as const
 
 export const manifest: PluginManifest = {
   id: JNMC_PLUGIN_ID,
   name: "济宁医学院教务",
-  version: "1.0.1",
+  version: "1.1.0",
   apiVersion: PLUGIN_API_VERSION,
   kind: "provider",
   entry: "dist/index.js",
   minAppVersion: "0.15.0",
   author: "HaoxiangXia",
   homepage: "https://github.com/HaoxiangXia/orahako-jnmc-provider",
-  description: "济宁医学院乘方教务系统 Provider（支持课表、作息时间、成绩与绩点统计、考试安排、学籍信息、培养方案与学籍预警）",
+  description: "济宁医学院乘方教务系统 Provider（支持课表与分组/连节合并、未排课任务、成绩与分析统计、考试安排、学籍信息、培养方案与预警、创新学分/第二课堂、教师评价）",
   categories: ["edu", "provider"],
   formFactors: ["desktop", "mobile"],
   hosts: ["210.44.16.13"],
@@ -45,9 +45,6 @@ export const jnmcProviderPlugin = definePlugin({
 
     const unregister = ctx.providers.registerProvider(JNMC_SCHOOL_ID, () =>
       createJnmcSchoolProvider({
-        http: ctx.http,
-        storage: ctx.storage,
-        i18n: ctx.i18n,
         query: ctx.query,
         session: ctx.session,
       })

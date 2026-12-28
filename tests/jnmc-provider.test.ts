@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import CryptoJS from "crypto-js"
+import { ProviderErrorCode } from "@orahako/academic-sdk"
 import { JNMC_GPA_SCALE, JNMC_GRADE_SCALE, normalizeSemesterCode } from "../src/config"
 import { encryptJnmcPassword } from "../src/crypto"
 import { createJnmcSchoolProvider } from "../src/jnmc-provider"
@@ -25,6 +26,36 @@ import {
   parseWeekList,
   selectPrimaryPersonalPlan,
 } from "../src/parsers"
+
+function createAuthTestProvider(
+  fetchWithJar: ReturnType<typeof vi.fn>,
+  snapshot: Record<string, unknown> = {},
+  artifact: string | null = null
+) {
+  const session = {
+    createCookieJar: vi.fn(() => ({ getAllCookies: async () => [] })),
+    fetchWithJar,
+    setArtifact: vi.fn(),
+    getArtifact: vi.fn(() => artifact),
+    getSnapshot: vi.fn(() => ({
+      activeSchoolId: "jnmc",
+      credential: null,
+      username: null,
+      isAuthenticated: false,
+      sessionExpired: false,
+      hasHydrated: true,
+      artifacts: {},
+      ...snapshot,
+    })),
+    clearCredential: vi.fn(),
+    setSessionExpired: vi.fn(),
+  }
+  const provider = createJnmcSchoolProvider({
+    query: { invalidate: vi.fn() } as never,
+    session: session as never,
+  })
+  return { provider, session }
+}
 
 describe("encryptJnmcPassword", () => {
   it("encrypts password with verifycode repeated 4 times using AES-128-ECB", () => {
@@ -651,9 +682,6 @@ describe("auth slice eager captcha contract", () => {
       text: async () => "",
     }))
     const provider = createJnmcSchoolProvider({
-      http: {} as never,
-      storage: {} as never,
-      i18n: {} as never,
       query: { invalidate: vi.fn() } as never,
       session: {
         createCookieJar: () => ({ getAllCookies: async () => [] }),
@@ -672,6 +700,149 @@ describe("auth slice eager captcha contract", () => {
     const refreshed = await auth.refreshCaptcha?.()
     expect(refreshed).toMatch(/^data:image\/jpeg;base64,/)
     expect(fetchWithJar).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("auth lifecycle hardening", () => {
+  it("handles silent, interactive, and already-authenticated relogin", async () => {
+    const expiredResponse = {
+      status: 200,
+      headers: {},
+      text: async () => '<html id="login-form"></html>',
+    }
+    const silent = createAuthTestProvider(vi.fn(async () => expiredResponse))
+    await expect(silent.provider.relogin({ silent: true })).resolves.toBe(false)
+    expect(silent.session.setSessionExpired).toHaveBeenCalledWith(true)
+
+    const interactive = createAuthTestProvider(vi.fn(async () => expiredResponse))
+    await expect(interactive.provider.relogin()).rejects.toMatchObject({
+      code: ProviderErrorCode.AUTH_INVALID_CREDENTIAL,
+    })
+    expect(interactive.session.setSessionExpired).not.toHaveBeenCalled()
+
+    const active = createAuthTestProvider(
+      vi.fn(async () => ({ status: 200, headers: {}, text: async () => "<html>welcome</html>" }))
+    )
+    await expect(active.provider.relogin()).resolves.toBe(true)
+    expect(active.session.setSessionExpired).toHaveBeenCalledWith(false)
+  })
+
+  it("does not persist the Cookie artifact while preparing a captcha", async () => {
+    const { provider, session } = createAuthTestProvider(
+      vi.fn(async () => ({
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+        arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff]).buffer,
+        text: async () => "",
+      }))
+    )
+
+    await provider.slices.auth!.prepareLogin()
+    expect(session.setArtifact).not.toHaveBeenCalled()
+  })
+
+  it("ignores an in-flight captcha response after resetLoginSession", async () => {
+    let resolveFetch!: (value: unknown) => void
+    const pending = new Promise((resolve) => {
+      resolveFetch = resolve
+    })
+    const { provider } = createAuthTestProvider(vi.fn(() => pending))
+    const auth = provider.slices.auth!
+    const preparing = auth.prepareLogin()
+
+    auth.resetLoginSession()
+    resolveFetch({
+      status: 200,
+      headers: { "content-type": "image/jpeg" },
+      arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff]).buffer,
+      text: async () => "",
+    })
+
+    await preparing
+    expect(auth.getCaptchaUrl?.()).toBeNull()
+  })
+
+  it("clears the current username when resetLoginSession is called", async () => {
+    const { provider } = createAuthTestProvider(
+      vi.fn(async () => ({ status: 200, headers: {}, text: async () => "<html></html>" })),
+      { username: "old-user", isAuthenticated: true },
+      '[{"name":"JSESSIONID","value":"old"}]'
+    )
+
+    await provider.initialize()
+    provider.slices.auth!.resetLoginSession()
+    const info = await provider.slices.studentProfile!.getStudentInfo()
+
+    expect(info.studentId).toBe("")
+    expect(info.name).toBe("")
+  })
+
+  it("does not restore an authenticated state from an expired snapshot", async () => {
+    const { provider } = createAuthTestProvider(
+      vi.fn(),
+      { isAuthenticated: true, sessionExpired: true },
+      '[{"name":"JSESSIONID","value":"expired"}]'
+    )
+
+    await provider.initialize()
+    expect(provider.slices.auth!.isAuthenticated()).toBe(false)
+  })
+
+  it.each([401, 403])("maps HTTP %s datagrid responses to AUTH_SESSION_EXPIRED", async (status) => {
+    const { provider } = createAuthTestProvider(
+      vi.fn(async () => ({ status, headers: {}, text: async () => "forbidden" }))
+    )
+
+    await expect(provider.slices.grades!.getGrades()).rejects.toMatchObject({
+      code: ProviderErrorCode.AUTH_SESSION_EXPIRED,
+    })
+    expect(provider.slices.auth!.isAuthenticated()).toBe(false)
+  })
+
+  it("rejects null or empty login JSON and non-2xx login responses", async () => {
+    for (const payload of ["null", "{}"]) {
+      const invalidPayload = createAuthTestProvider(
+        vi.fn(async () => ({ status: 200, headers: {}, text: async () => payload }))
+      )
+      await expect(
+        invalidPayload.provider.slices.auth!.loginStep1({
+          username: "test-user",
+          password: "test-password",
+          captcha: "ab12",
+        })
+      ).rejects.toMatchObject({ code: ProviderErrorCode.BACKEND_PROTOCOL_ERROR })
+    }
+
+    const failedStatus = createAuthTestProvider(
+      vi.fn(async () => ({ status: 401, headers: {}, text: async () => "{}" }))
+    )
+    await expect(
+      failedStatus.provider.slices.auth!.loginStep1({
+        username: "test-user",
+        password: "test-password",
+        captcha: "ab12",
+      })
+    ).rejects.toMatchObject({ code: ProviderErrorCode.NETWORK_ERROR, status: 401 })
+  })
+
+  it("clears sessionExpired after a successful login", async () => {
+    const { provider, session } = createAuthTestProvider(
+      vi.fn(async () => ({
+        status: 200,
+        headers: {},
+        text: async () => JSON.stringify({ code: 0, message: "ok" }),
+      }))
+    )
+
+    const result = await provider.slices.auth!.loginStep1({
+      username: "test-user",
+      password: "test-password",
+      captcha: "ab12",
+    })
+
+    expect(result.authenticated).toBe(true)
+    expect(session.setSessionExpired).toHaveBeenCalledWith(false)
+    expect(session.setArtifact).toHaveBeenCalledWith("jnmc.session.cookies", "[]", "jnmc")
   })
 })
 
@@ -976,9 +1147,6 @@ describe("Batch 1 & 2 parsers and slices", () => {
     })
 
     const provider = createJnmcSchoolProvider({
-      http: {} as never,
-      storage: {} as never,
-      i18n: {} as never,
       query: { invalidate: vi.fn() } as never,
       session: {
         createCookieJar: () => ({ getAllCookies: async () => [] }),
@@ -1023,9 +1191,6 @@ describe("session initialization", () => {
   it("prefers persisted cookie artifact over older snapshot credential", async () => {
     const createCookieJar = vi.fn(() => ({ getAllCookies: async () => [] }))
     const provider = createJnmcSchoolProvider({
-      http: {} as never,
-      storage: {} as never,
-      i18n: {} as never,
       query: { invalidate: vi.fn() } as never,
       session: {
         createCookieJar,
@@ -1051,9 +1216,6 @@ describe("session initialization", () => {
     for (const artifact of [null, "[]"]) {
       const createCookieJar = vi.fn(() => ({ getAllCookies: async () => [] }))
       const provider = createJnmcSchoolProvider({
-        http: {} as never,
-        storage: {} as never,
-        i18n: {} as never,
         query: { invalidate: vi.fn() } as never,
         session: {
           createCookieJar,
