@@ -20,7 +20,6 @@ export const JNMC_ENDPOINTS = {
   scheduleWeekCalendar: `${JNMC_BASE_URL}/xsgrkbcx!getKbRq.action`,
   scheduleList: `${JNMC_BASE_URL}/xsgrkbcx!getDataList.action`,
   gradesList: `${JNMC_BASE_URL}/xskccjxx!getDataList.action`,
-  gradeDetail: `${JNMC_BASE_URL}/xskccjxx!getDetail.action`,
   examsList: `${JNMC_BASE_URL}/xsksap!getDataList.action`,
   studentInfoPage: `${JNMC_BASE_URL}/xjkpxx!xjkpxx.action`,
   trainingPlanList: `${JNMC_BASE_URL}/xsjxjhxx!getDataList1.action`,
@@ -29,9 +28,7 @@ export const JNMC_ENDPOINTS = {
   academicWarningsList: `${JNMC_BASE_URL}/xsyjxx!getDataList.action`,
   courseTasksList: `${JNMC_BASE_URL}/xskktzd!getDataList.action`,
   creditRecordsList: `${JNMC_BASE_URL}/xscxxfxx!getDataList.action`,
-  creditConversionList: `${JNMC_BASE_URL}/new/student/xfzh/getDataList`,
   secondClassActivities: `${JNMC_BASE_URL}/new/student/XsHdgl/getDateList`,
-  evaluationPage: `${JNMC_BASE_URL}/new/student/teapj/pjList.page`,
   evaluationList: `${JNMC_BASE_URL}/new/student/teapj/pjDatas`,
   evaluationViewData: `${JNMC_BASE_URL}/new/student/teapj/viewPjData`,
 } as const
